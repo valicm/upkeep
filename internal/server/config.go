@@ -41,6 +41,7 @@ type Config struct {
 
 	Dashboard     DashboardConfig        `toml:"dashboard"`
 	Map           MapConfig              `toml:"map"`
+	MorphGate     MorphGateConfig        `toml:"morphgate"`
 	Policy        PolicyConfig           `toml:"policy"`
 	Mail          notify.Config          `toml:"mail"`
 	OPNsense      []opnsense.Config      `toml:"opnsense"`
@@ -51,6 +52,7 @@ type Config struct {
 	agentToken        *secretHash
 	systemTokens      map[string]secretHash
 	dashboardPassword *secretHash
+	morphgateToken    *secretHash
 }
 
 // DashboardConfig is the optional [dashboard] table: a password for the pages. Without it
@@ -72,6 +74,15 @@ type MapNameConfig struct {
 	URL    string `toml:"url"`
 	System string `toml:"system"`
 	Port   int    `toml:"port"` // optional: the port on that system, to show the name next to its service
+}
+
+// MorphGateConfig is the optional [morphgate] table: the map's systems as a feed for
+// MorphGate at GET /api/v1/morphgate. Without token_file the feed is off.
+type MorphGateConfig struct {
+	TokenFile string `toml:"token_file"` // the feed's own token; it opens the feed and nothing else
+	Name      string `toml:"name"`       // what MorphGate calls the source when it is added without a name; "upkeep" unless set
+	User      string `toml:"user"`       // the user MorphGate signs in as; [map] ssh_user unless set
+	Group     string `toml:"group"`      // the MorphGate group new hosts go in; none unless set
 }
 
 // PolicyConfig is the optional [policy] table: the thresholds of model.Policy.
@@ -204,6 +215,9 @@ func (c *Config) validate() error {
 	if u := c.Map.SSHUser; u != "" && (strings.ContainsAny(u, " \t@:/") || len(u) > 64) {
 		return fmt.Errorf("[map] ssh_user %q is not a user name", u)
 	}
+	if err := c.MorphGate.validate(c.Map.SSHUser); err != nil {
+		return err
+	}
 	for i, n := range c.Map.Names {
 		u, err := url.Parse(n.URL)
 		switch {
@@ -238,6 +252,46 @@ func (c *Config) validate() error {
 		seen[name.name] = name.table
 	}
 	return nil
+}
+
+func (m MorphGateConfig) validate(sshUser string) error {
+	if m.TokenFile == "" {
+		if m.Name != "" || m.User != "" || m.Group != "" {
+			return errors.New("[morphgate] needs token_file: without it the feed is off")
+		}
+		return nil
+	}
+	user := m.User
+	if user == "" {
+		user = sshUser
+	}
+	switch {
+	case user == "":
+		return errors.New("[morphgate] needs user, or [map] ssh_user: MorphGate signs in to every host as that user")
+	case strings.ContainsAny(user, " \t@:/") || strings.HasPrefix(user, "-") || len(user) > 64 || hasControl(user):
+		return fmt.Errorf("[morphgate] user %q is not a user name", user)
+	case len(m.Name) > 200 || hasControl(m.Name):
+		return errors.New("[morphgate] name must be at most 200 characters, without control characters")
+	case len(m.Group) > 200 || hasControl(m.Group):
+		return errors.New("[morphgate] group must be at most 200 characters, without control characters")
+	}
+	return nil
+}
+
+func hasControl(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
+// feedOptions is [morphgate] as the feed wants it.
+func (c *Config) feedOptions() feedOptions {
+	o := feedOptions{Name: c.MorphGate.Name, User: c.MorphGate.User, Group: c.MorphGate.Group}
+	if o.Name == "" {
+		o.Name = "upkeep"
+	}
+	if o.User == "" {
+		o.User = c.Map.SSHUser
+	}
+	return o
 }
 
 type connectorName struct{ table, name string }
@@ -283,6 +337,19 @@ func (c *Config) readSecrets() error {
 		}
 		byHash[h] = "[tokens] " + name
 		c.systemTokens[name] = h
+	}
+	if c.MorphGate.TokenFile != "" {
+		token, err := readSecret(c.MorphGate.TokenFile, minTokenLength)
+		if err != nil {
+			return fmt.Errorf("[morphgate] token_file: %w", err)
+		}
+		h := hashSecret(token)
+		if other, dup := byHash[h]; dup {
+			// Every member of a MorphGate vault holds this token: one that can also report
+			// must not be among them.
+			return fmt.Errorf("[morphgate] token_file has the same token as %s; the feed needs one of its own", other)
+		}
+		c.morphgateToken = &h
 	}
 	if c.Dashboard.PasswordFile != "" {
 		password, err := readSecret(c.Dashboard.PasswordFile, 1)

@@ -480,6 +480,58 @@ func TestCheckIsNotRepeated(t *testing.T) {
 	}
 }
 
+// A restart or an installed update throws the result of a check away. When the check asked
+// for gave its result, in time or late, the firewall is asked again at the next poll, not only
+// check_every after the last ask (2026-11-29: opnsense02, shut down by the power plan an hour
+// after a check, reported "a check asked for ... has given no result" for the rest of the day).
+func TestCheckAfterRestart(t *testing.T) {
+	fw := &firewall{t: t, status: fixture(t, "status-unchecked.json"), afterCheck: fixture(t, "status-update.json"), checkTakes: 1}
+	srv := httptest.NewServer(fw)
+	defer srv.Close()
+	clock := at("2026-11-18T09:00:00Z")
+	s := newSource(t, srv.URL, "", func(c *Config) { c.Check = true; c.CheckWait = "200ms" })
+	s.now = func() time.Time { return clock }
+
+	fetch := func(step string, wantChecks int, wantErrors string) {
+		t.Helper()
+		got, err := s.Fetch(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var problems []string
+		for _, p := range got.Errors {
+			problems = append(problems, p.Message)
+		}
+		if e := strings.Join(problems, " | "); e != wantErrors {
+			t.Errorf("%s: errors = %s\nwant %s", step, e, wantErrors)
+		}
+		if n := fw.count("POST check"); n != wantChecks {
+			t.Errorf("%s: checks asked for = %d, want %d", step, n, wantChecks)
+		}
+	}
+	restart := func(checkTakes int) {
+		fw.mu.Lock()
+		fw.checking, fw.status, fw.checkTakes = false, fixture(t, "status-unchecked.json"), checkTakes
+		fw.mu.Unlock()
+		clock = clock.Add(30 * time.Minute)
+	}
+
+	fetch("first poll", 1, "")
+	restart(1)
+	fetch("after a restart", 2, "")
+
+	// This time the result comes after check_wait.
+	restart(-1)
+	fetch("after another restart", 3, "the firewall has not checked for updates since it started or was last updated | a check was asked for and gave no result within 200ms")
+	fw.mu.Lock()
+	fw.checking, fw.status = false, fixture(t, "status-update.json")
+	fw.mu.Unlock()
+	clock = clock.Add(10 * time.Minute)
+	fetch("the late result", 3, "")
+	restart(1)
+	fetch("after a restart that followed the late result", 4, "")
+}
+
 func TestFetchErrors(t *testing.T) {
 	const now = "2026-11-18T09:00:00Z"
 	status := fixture(t, "status-none.json")

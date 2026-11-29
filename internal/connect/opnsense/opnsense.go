@@ -18,7 +18,10 @@
 // "Firmware update check" job under System > Settings > Cron). With check set, the source asks
 // when the last check is older than check_every, which cannot be set below 12 hours, so at most
 // twice a day. It asks only when no other firmware action runs, then waits up to check_wait for
-// the result.
+// the result. A restart or an installed update throws the result away: the source then asks at
+// its next poll, unless the check it asked for last, less than check_every ago, has given no
+// result yet. A firewall whose checks fail is not asked on every poll; one that restarted is
+// asked again.
 //
 // What it reports when the last check is old. Everything it has, with the time of that check as
 // Packages.ListsUpdated: the server judges the age of package lists the same way for every
@@ -123,7 +126,7 @@ type source struct {
 	now func() time.Time // the clock, replaced in tests
 
 	mu    sync.Mutex
-	asked time.Time // when this process last asked for a check
+	asked time.Time // when this process last asked for a check that has given no result yet
 }
 
 // New returns the source.
@@ -280,11 +283,15 @@ func (s *source) status(ctx context.Context, a auth) (*status, error) {
 func (s *source) refresh(ctx context.Context, a auth, old *status) (*status, string) {
 	now := s.now()
 	if at, ok := old.checkedAt(s.loc); ok && now.Sub(at.t) < s.checkEvery {
+		// The firewall can check, so the brake below is lifted: when a restart or an update
+		// throws this result away, the next poll asks again.
+		s.answered()
 		return old, ""
 	}
 
 	// The firewall's own time stamp is the main brake. This one is for a check that leaves no
-	// result behind, so that a broken firewall is not asked again on every poll.
+	// result behind, so that a broken firewall is not asked again on every poll. A result that
+	// came, even late, lifts it (answered).
 	s.mu.Lock()
 	before := s.asked
 	if !before.IsZero() && now.Sub(before) < s.checkEvery {
@@ -339,9 +346,17 @@ func (s *source) refresh(ctx context.Context, a auth, old *status) (*status, str
 		case <-tick.C:
 		}
 		if st, err := s.status(ctx, a); err == nil && st.LastCheck != "" && st.LastCheck != old.LastCheck {
+			s.answered()
 			return st, ""
 		}
 	}
+}
+
+// answered forgets the check this process asked for: it has given a result.
+func (s *source) answered() {
+	s.mu.Lock()
+	s.asked = time.Time{}
+	s.mu.Unlock()
 }
 
 // status is the answer of GET /api/core/firmware/status: the last check's result with the

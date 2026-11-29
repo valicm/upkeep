@@ -15,6 +15,7 @@ const (
 	sharedToken = "5f2c8a1e9b7d4c3a6e0f1b2d3c4a5e6f" // what "openssl rand -hex 16" gives
 	piToken     = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
 	backupToken = "ffeeddccbbaa99887766554433221100"
+	feedToken   = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
 	dashPass    = "tajna lozinka"
 )
 
@@ -28,6 +29,7 @@ func writeConfig(t *testing.T, content string) string {
 		"tokens/backup-pi":   backupToken + "\n",
 		"tokens/pi":          "  " + piToken + "\r\n",
 		"dashboard-password": dashPass + "\n",
+		"morphgate-token":    feedToken + "\n",
 		"short":              "hunter2\n",
 		"empty":              "\n",
 		"two-lines":          sharedToken + "\n" + piToken + "\n",
@@ -87,6 +89,9 @@ func TestLoadExample(t *testing.T) {
 		{"shared token is not another", cfg.agentToken.matches(piToken), false},
 		{"system tokens", len(cfg.systemTokens), 2},
 		{"dashboard password read", cfg.dashboardPassword.matches(dashPass), true},
+		{"feed token read", cfg.morphgateToken.matches(feedToken), true},
+		{"feed token is not the shared one", cfg.morphgateToken.matches(sharedToken), false},
+		{"feed", cfg.feedOptions(), feedOptions{Name: "Homelab", User: "valentino", Group: "Homelab"}},
 	}
 	for _, c := range checks {
 		if c.got != c.want {
@@ -115,7 +120,7 @@ func TestLoadExample(t *testing.T) {
 	}
 	// A configuration that is printed, by a log line or a panic, must not show a secret.
 	printed := fmt.Sprintf("%+v %#v", *cfg, *cfg)
-	for _, secret := range []string{sharedToken, piToken, backupToken, dashPass} {
+	for _, secret := range []string{sharedToken, piToken, backupToken, dashPass, feedToken} {
 		if strings.Contains(printed, secret) {
 			t.Errorf("a printed configuration contains a secret")
 		}
@@ -191,6 +196,12 @@ func TestLoadRefuses(t *testing.T) {
 		{"a map name with no port", "[[map.names]]\nurl = \"https://photos.example.net/\"\nsystem = \"server\"\nport = 70000\n", []string{"port 70000"}},
 		{"a map ssh user that is not a user", "[map]\nssh_user = \"admin@server\"\n", []string{"[map] ssh_user"}},
 		{"a map key upkeep does not know", "[map]\nssh_port = 22\n", []string{"ssh_port"}},
+		{"a feed without a token", "[morphgate]\nuser = \"admin\"\n", []string{"[morphgate] needs token_file"}},
+		{"a feed without a user", "[morphgate]\ntoken_file = \"/etc/upkeep/morphgate-token\"\n", []string{"[morphgate] needs user"}},
+		{"a feed user that is not a user", "[morphgate]\ntoken_file = \"/etc/upkeep/morphgate-token\"\nuser = \"-oProxyCommand=x\"\n", []string{"[morphgate] user"}},
+		{"a feed token that is too short", "[map]\nssh_user = \"admin\"\n[morphgate]\ntoken_file = \"/etc/upkeep/short\"\n", []string{"[morphgate] token_file", "fewer than 16"}},
+		{"a feed with the agents' token", "token_file = \"/etc/upkeep/token\"\n[map]\nssh_user = \"admin\"\n[morphgate]\ntoken_file = \"/etc/upkeep/token\"\n", []string{"[morphgate] token_file has the same token as token_file"}},
+		{"a feed with a system's token", "[tokens]\npi = \"/etc/upkeep/tokens/pi\"\n[map]\nssh_user = \"admin\"\n[morphgate]\ntoken_file = \"/etc/upkeep/tokens/pi\"\n", []string{"same token as [tokens] pi"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -294,5 +305,24 @@ url = "http://10.10.10.20:8123"
 	}
 	if len(m.Appliances) != 2 || m.Appliances[0].Name != "fw" || m.Appliances[1].URL != "http://10.10.10.20:8123" {
 		t.Errorf("appliances: %+v", m.Appliances)
+	}
+}
+
+// The feed's user is [map] ssh_user unless [morphgate] sets its own, and it is called
+// "upkeep" unless it is named.
+func TestFeedOptionsDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, "[map]\nssh_user = \"admin\"\n[morphgate]\ntoken_file = \"/etc/upkeep/morphgate-token\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.feedOptions(), (feedOptions{Name: "upkeep", User: "admin"}); got != want {
+		t.Errorf("feed = %+v, want %+v", got, want)
+	}
+	off, err := Load(writeConfig(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.morphgateToken != nil {
+		t.Error("the feed is on without [morphgate]")
 	}
 }

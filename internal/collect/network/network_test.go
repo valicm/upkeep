@@ -1,9 +1,14 @@
 package network
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -129,7 +134,7 @@ func TestSSHPorts(t *testing.T) {
 		// Nothing at all.
 		{"testdata/missing", nil},
 	} {
-		if got := sshPorts(tc.root); !reflect.DeepEqual(got, tc.want) {
+		if got := sshPorts(tc.root, readSSHDConfig(tc.root)); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: got %v, want %v", tc.root, got, tc.want)
 		}
 	}
@@ -147,5 +152,112 @@ func TestSplitDirective(t *testing.T) {
 		if k != want[0] || v != want[1] {
 			t.Errorf("%q: got %q %q, want %q %q", in, k, v, want[0], want[1])
 		}
+	}
+}
+
+// pubKey is an OpenSSH public key line of the given type, with a blob that names that type.
+func pubKey(kind string, seed byte, comment string) string {
+	blob := binary.BigEndian.AppendUint32(nil, uint32(len(kind)))
+	blob = append(append(blob, kind...), bytes.Repeat([]byte{seed}, 32)...)
+	return kind + " " + base64.StdEncoding.EncodeToString(blob) + " " + comment
+}
+
+// writeTree makes a root directory with the given files.
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, body := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestHostKeys(t *testing.T) {
+	ed, ecdsa, other := pubKey("ssh-ed25519", 1, "root@a"), pubKey("ecdsa-sha2-nistp256", 2, "root@b"), pubKey("ssh-ed25519", 3, "root@c")
+	strip := func(line string) string { k, _ := report.HostKey(line); return k }
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{
+			// No HostKey line: OpenSSH's defaults. The private keys are root's and are never
+			// read; a public file that holds no key is left out, and so is one that is missing.
+			name: "the defaults",
+			files: map[string]string{
+				"/etc/ssh/sshd_config":              "Port 22\n",
+				"/etc/ssh/ssh_host_ed25519_key.pub": ed + "\n",
+				"/etc/ssh/ssh_host_rsa_key.pub":     "not a key\n",
+			},
+			want: []string{strip(ed)},
+		},
+		{
+			// HostKey lines, one of them in an included file, quoted and relative; the same
+			// key twice is listed once; the defaults are not read once a key is named.
+			name: "named keys",
+			files: map[string]string{
+				"/etc/ssh/sshd_config":                "HostKey /etc/ssh/keys/custom\nInclude sshd_config.d/*.conf\n",
+				"/etc/ssh/sshd_config.d/10-more.conf": "HostKey \"keys/relative\"\nHostKey /etc/ssh/keys/copy\nHostKey /etc/ssh/keys/missing\n",
+				"/etc/ssh/keys/custom.pub":            other + "\n",
+				"/etc/ssh/keys/relative.pub":          ecdsa,
+				"/etc/ssh/keys/copy.pub":              other + "\n",
+				"/etc/ssh/ssh_host_ed25519_key.pub":   ed + "\n",
+			},
+			want: []string{strip(other), strip(ecdsa)},
+		},
+		{
+			// No sshd_config: the defaults.
+			name:  "no sshd_config",
+			files: map[string]string{"/etc/ssh/ssh_host_ed25519_key.pub": ed + "\n"},
+			want:  []string{strip(ed)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeTree(t, tc.files)
+			if got := hostKeys(root, readSSHDConfig(root)); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Host keys are reported only beside a port an SSH server listens on.
+func TestCollectHostKeys(t *testing.T) {
+	ed := pubKey("ssh-ed25519", 1, "root@a")
+	listening := "  sl  local_address rem_address   st\n   0: 00000000:0016 00000000:0000 0A\n"
+	for _, tc := range []struct {
+		name string
+		tcp  string
+		want int
+	}{
+		{"sshd listens", listening, 1},
+		{"nothing listens", "  sl  local_address rem_address   st\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeTree(t, map[string]string{
+				"/etc/ssh/sshd_config":              "Port 22\n",
+				"/etc/ssh/ssh_host_ed25519_key.pub": ed + "\n",
+				"/proc/net/tcp":                     tc.tcp,
+			})
+			c := &collector{
+				enabled: true, root: root,
+				interfaces: func() ([]iface, error) { return nil, nil },
+				hostname:   func() (string, error) { return "server", nil },
+				localAddr:  func(context.Context, string) (net.IP, error) { return nil, errors.New("no route") },
+			}
+			var r report.Report
+			if err := c.Collect(context.Background(), &r); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(r.System.Network.HostKeys); got != tc.want {
+				t.Errorf("%d host keys, want %d: %q", got, tc.want, r.System.Network.HostKeys)
+			}
+		})
 	}
 }

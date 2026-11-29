@@ -11,6 +11,9 @@
 //	GET  /api/v1/state    systems, image checks and findings as JSON, with the shared token.
 //	DELETE /api/v1/systems/<name>
 //	                      forget a system that no longer exists, with the shared token.
+//	GET  /api/v1/morphgate
+//	                      the map's systems as a MorphGate feed, with the feed's own token
+//	                      ([morphgate]); 404 when the feed is off.
 //	GET  /healthz         "ok", for a supervisor.
 //	everything else       the dashboard, behind its password when [dashboard] sets one.
 //
@@ -139,6 +142,7 @@ func run(ctx context.Context, args []string, env surroundings) error {
 		mapView = cfg.mapView()
 		a.agentToken, a.systemTokens = cfg.agentToken, cfg.systemTokens
 		a.dashboardUser, a.dashboardPassword = cfg.Dashboard.User, cfg.dashboardPassword
+		a.feedToken, a.feed = cfg.morphgateToken, cfg.feedOptions()
 		a.polled = map[string]bool{}
 		for _, c := range connectors {
 			a.polled[c.Source.Name()] = true

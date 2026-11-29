@@ -49,6 +49,19 @@ token_file = "/etc/upkeep/token"
 #system = "server"
 #port = 2342
 
+# The map's systems as a feed for MorphGate, an SSH client, at GET /api/v1/morphgate: one
+# host for every port an SSH server listens on, at the address the map shows, with the host
+# keys its agent read for a system with a token of its own ([tokens]). MorphGate reads
+# a feed over https only: add it there as a cloud source of the kind feed, with the address of
+# a reverse proxy with a certificate in front of this server, and the token.
+# Every member of the MorphGate vault holds the token, so it has to be one of its own: it
+# opens the feed and nothing else. Without token_file the feed is off.
+#[morphgate]
+#token_file = "/etc/upkeep/morphgate-token"
+#name = "upkeep"     # what MorphGate calls the source when it is added without a name
+#user = "admin"      # the user MorphGate signs in as; default: [map] ssh_user, and one of them is needed
+#group = "Homelab"   # the MorphGate group new hosts go in; default: none
+
 # When something counts as a finding. These are the defaults.
 #[policy]
 #silent_after = "2h"       # a system that has not reported for this long is critical

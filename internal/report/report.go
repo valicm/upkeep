@@ -47,6 +47,9 @@ type Network struct {
 	Primary   string    `json:"primary,omitempty"`   // the address it reaches the upkeep server from
 	Addresses []Address `json:"addresses,omitempty"` // every address of its own interfaces
 	SSHPorts  []int     `json:"ssh_ports,omitempty"` // where an SSH server listens; none when none does
+	// HostKeys are the SSH server's public host keys as "<type> <base64>" (see HostKey), at
+	// most MaxHostKeys; none when no SSH server listens or none could be read.
+	HostKeys []string `json:"host_keys,omitempty"`
 }
 
 // Address is one address of one interface.

@@ -37,6 +37,9 @@ type api struct {
 	systemTokens map[string]secretHash // tokens that may report one name only
 	polled       map[string]bool       // names that belong to connectors
 
+	feedToken *secretHash // the MorphGate feed's own token; nil: the feed is off
+	feed      feedOptions
+
 	dashboardUser     string // empty: the dashboard asks for no password
 	dashboardPassword *secretHash
 	dashboard         http.Handler
@@ -47,6 +50,7 @@ func (a *api) handler() http.Handler {
 	mux.HandleFunc("/api/v1/report", a.report)
 	mux.HandleFunc("/api/v1/state", a.state)
 	mux.HandleFunc("/api/v1/systems/", a.forget)
+	mux.HandleFunc("/api/v1/morphgate", a.morphgate)
 	mux.HandleFunc("/healthz", a.health)
 	mux.HandleFunc("/", a.pages)
 	return mux
@@ -80,9 +84,8 @@ func allow(w http.ResponseWriter, r *http.Request, method string) bool {
 // none that is known. Every known token is compared, so the time taken does not tell which
 // one came close.
 func (a *api) bearer(r *http.Request) (shared bool, system string, ok bool) {
-	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
-	token = strings.TrimSpace(token)
-	if !found || !strings.EqualFold(scheme, "Bearer") || token == "" {
+	token, found := bearerToken(r)
+	if !found {
 		return false, "", false
 	}
 	shared = a.agentToken.matches(token)
@@ -92,6 +95,16 @@ func (a *api) bearer(r *http.Request) (shared bool, system string, ok bool) {
 		}
 	}
 	return shared, system, shared || system != ""
+}
+
+// bearerToken is the token of an "Authorization: Bearer <token>" header.
+func bearerToken(r *http.Request) (string, bool) {
+	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	token = strings.TrimSpace(token)
+	if !found || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		return "", false
+	}
+	return token, true
 }
 
 func (a *api) unauthorized(w http.ResponseWriter, r *http.Request) {

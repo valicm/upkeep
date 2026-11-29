@@ -1,6 +1,7 @@
 // Package network says how a machine is reached: the addresses of its interfaces, the one it
-// reaches the upkeep server from, and the ports an SSH server listens on. It asks the kernel for
-// the interfaces and reads files; nothing of it needs privileges.
+// reaches the upkeep server from, the ports an SSH server listens on and its public host keys.
+// It asks the kernel for the interfaces and reads files; nothing of it needs privileges (the
+// host keys' public halves are readable by everyone).
 package network
 
 import (
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,7 +86,11 @@ func (c *collector) Collect(ctx context.Context, r *report.Report) error {
 	}
 	n.Addresses = addresses(ifs)
 	n.Primary = c.primary(ctx)
-	n.SSHPorts = sshPorts(c.root)
+	sshd := readSSHDConfig(c.root)
+	n.SSHPorts = sshPorts(c.root, sshd)
+	if len(n.SSHPorts) > 0 {
+		n.HostKeys = hostKeys(c.root, sshd)
+	}
 	r.System.Network = n
 	return nil
 }
@@ -184,12 +190,22 @@ func systemInterfaces() ([]iface, error) {
 	return out, nil
 }
 
+// sshdConfig is what the collector reads of sshd's configuration.
+type sshdConfig struct {
+	ok       bool     // sshd_config could be read
+	ports    []int    // Port and the ports of ListenAddress; 22 when it names none
+	hostKeys []string // HostKey: the private keys' paths; OpenSSH's defaults when it names none
+}
+
+// defaultHostKeys are the keys sshd uses when its configuration names none.
+var defaultHostKeys = []string{"/etc/ssh/ssh_host_rsa_key", "/etc/ssh/ssh_host_ecdsa_key", "/etc/ssh/ssh_host_ed25519_key"}
+
 // sshPorts returns the ports sshd is configured for that something listens on. Without a
 // readable sshd_config, port 22 counts when something listens there.
-func sshPorts(root string) []int {
+func sshPorts(root string, sshd sshdConfig) []int {
 	listening := listeningTCP(root)
-	configured, ok := sshdConfigPorts(root)
-	if !ok {
+	configured := sshd.ports
+	if !sshd.ok {
 		configured = []int{22}
 	}
 	var out []int
@@ -233,13 +249,42 @@ func listeningTCP(root string) map[int]bool {
 	return out
 }
 
-// sshdConfigPorts reads sshd_config and the files it includes, for Port and for ListenAddress
-// with a port. ok is false when the file cannot be read; a file that names no port means 22.
-func sshdConfigPorts(root string) (ports []int, ok bool) {
+// hostKeys reads the public half ("<key>.pub") of every host key sshd uses, as
+// report.HostKey gives it: each key once, at most report.MaxHostKeys. A key whose public
+// file is missing or not a public key is left out.
+func hostKeys(root string, sshd sshdConfig) []string {
+	paths := sshd.hostKeys
+	if len(paths) == 0 {
+		paths = defaultHostKeys
+	}
+	var out []string
+	for _, path := range paths {
+		b, err := os.ReadFile(filepath.Join(root, path+".pub"))
+		if err != nil {
+			continue
+		}
+		line, _, _ := strings.Cut(string(b), "\n")
+		key, ok := report.HostKey(line)
+		if !ok || slices.Contains(out, key) {
+			continue
+		}
+		out = append(out, key)
+		if len(out) == report.MaxHostKeys {
+			break
+		}
+	}
+	return out
+}
+
+// readSSHDConfig reads sshd_config and the files it includes, for Port, for ListenAddress
+// with a port, and for HostKey. A file that names no port means 22.
+func readSSHDConfig(root string) sshdConfig {
 	main := "/etc/ssh/sshd_config"
 	if _, err := os.Stat(filepath.Join(root, main)); err != nil {
-		return nil, false
+		return sshdConfig{}
 	}
+	var ports []int
+	var keys []string
 	seen := map[string]bool{}
 	var read func(path string, depth int) bool
 	read = func(path string, depth int) bool {
@@ -274,6 +319,16 @@ func sshdConfigPorts(root string) (ports []int, ok bool) {
 						ports = append(ports, n)
 					}
 				}
+			case "hostkey":
+				// HostKey may be given more than once: sshd uses every one. A relative path
+				// is relative to /etc/ssh.
+				path := strings.Trim(value, `"`)
+				if path != "" && !filepath.IsAbs(path) {
+					path = filepath.Join("/etc/ssh", path)
+				}
+				if path != "" && !slices.Contains(keys, path) {
+					keys = append(keys, path)
+				}
 			case "include":
 				for _, pattern := range strings.Fields(value) {
 					if !filepath.IsAbs(pattern) {
@@ -290,12 +345,12 @@ func sshdConfigPorts(root string) (ports []int, ok bool) {
 		return true
 	}
 	if !read(main, 0) {
-		return nil, false
+		return sshdConfig{}
 	}
 	if len(ports) == 0 {
 		ports = []int{22}
 	}
-	return ports, true
+	return sshdConfig{ok: true, ports: ports, hostKeys: keys}
 }
 
 // splitDirective splits "Port 22" and "Port=22" into the keyword and the rest.

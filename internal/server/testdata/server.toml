@@ -30,6 +30,13 @@ backup-pi = "/etc/upkeep/tokens/backup-pi"
 user = "valentino"
 password_file = "/etc/upkeep/dashboard-password"
 
+# Optional: the map's systems as a feed for MorphGate, with a token of its own.
+[morphgate]
+token_file = "/etc/upkeep/morphgate-token"
+name = "Homelab"
+user = "valentino"
+group = "Homelab"
+
 # Optional: when something counts as a finding. These are the defaults.
 [policy]
 silent_after = "2h"     # a system that has not reported for this long is critical

@@ -65,7 +65,7 @@ fails shows on the dashboard as a problem of that system, it does not hide.
 | Collector | What it reports | What it reads or runs | What it needs |
 |---|---|---|---|
 | host | operating system, version, kernel, architecture | `/etc/os-release`, `/etc/debian_version`, `/proc/sys/kernel/osrelease` (`uname -r` on FreeBSD) | nothing |
-| network | the addresses of its interfaces (not of container bridges), the one it reaches the server from, the ports an SSH server listens on | the interfaces (netlink), `/etc/ssh/sshd_config` and what it includes, `/proc/net/tcp` and `tcp6` | `AF_NETLINK` allowed to the unit |
+| network | the addresses of its interfaces (not of container bridges), the one it reaches the server from, the ports an SSH server listens on and its public host keys | the interfaces (netlink), `/etc/ssh/sshd_config` and what it includes, the `.pub` file of each `HostKey` (else `/etc/ssh/ssh_host_*_key.pub`), `/proc/net/tcp` and `tcp6` | `AF_NETLINK` allowed to the unit |
 | packages (apt) | pending upgrades, which are security updates, held and kept-back packages, reboot flag, age of the lists | `apt-get -s dist-upgrade` (a simulation, no lock), `/var/lib/apt/lists`, `/run/reboot-required` | any user; the machine's own `apt-daily.timer` to refresh the lists |
 | packages (dnf) | the same, security through `--security` | `dnf check-upgrade` from root's cache only, `rpm -qa` | any user; `dnf-makecache.timer`; a writable temporary directory |
 | packages (apk) | pending upgrades | `apk --no-network version` | any user; an index from `apk update` |
@@ -99,6 +99,7 @@ are not asked about.
 | `POST /api/v1/report` | an agent's report, with `Authorization: Bearer <token>` |
 | `GET /api/v1/state` | systems, registry answers and findings as JSON, with the shared token |
 | `DELETE /api/v1/systems/<name>` | forget a system that no longer exists, with the shared token |
+| `GET /api/v1/morphgate` | the map's systems as a [MorphGate feed](https://morphgate.com/docs/cloud-sources), with the feed's own token |
 | `GET /healthz` | `ok` |
 
 The map adds to what the agents report what `[map]` in `server.toml` names: the user for the
@@ -109,6 +110,39 @@ such as Debian's `127.0.1.1` line for the server's own name in `/etc/hosts`, is 
 container that lives in another container's network is shown with that container. Appliances
 polled over their API are shown with their URL. The map lists every address and SSH port: keep the dashboard on a trusted network,
 or give it a password with `[dashboard]`.
+
+### The map in MorphGate
+
+`[morphgate]` in `server.toml` turns the map into a feed for MorphGate, an SSH client: it brings
+every system in as a host and keeps it current. Each system becomes one host for every port its
+SSH server listens on, at the address the map shows first. With several ports, the lowest is
+named after the system and the others `<system> (port <port>)`. A system that reports no
+address or no SSH server is left out, and so are the appliances the server polls. A system
+that is forgotten leaves the feed, and MorphGate marks its host gone.
+
+A system with a token of its own (`[tokens]`) brings the public host keys its agent read, so
+MorphGate checks the server's key on the first connection instead of asking to trust it, and
+refuses another one. The other systems come without keys, and MorphGate asks on the first
+connection, as for any host: the shared token can report under every name that has no token of
+its own, so the keys in such a report could be anyone's. A report kept from before a system got
+its token counts until the system's next report replaces it.
+
+```sh
+od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > /etc/upkeep/morphgate-token
+chmod 0640 /etc/upkeep/morphgate-token
+cat >> /etc/upkeep/server.toml <<'END'
+[morphgate]
+token_file = "/etc/upkeep/morphgate-token"
+user = "admin"          # the user MorphGate signs in as; [map] ssh_user unless set
+END
+```
+
+MorphGate reads a feed over `https://` only (plain `http://` just on its own computer), and
+upkeep speaks plain HTTP: put a reverse proxy with a certificate in front of it, as for agents
+on a network that is not yours. In MorphGate, add a cloud source of the kind feed with the
+address `https://<proxy>/api/v1/morphgate` and that token. Every member of the vault holds the
+token, so it is one of its own: it opens the feed and nothing else, and the agents' token does
+not open the feed. MorphGate refreshes a feed every 15 minutes while a desktop app is unlocked.
 
 A system that has not reported for two hours is shown as silent, and stays until it reports
 again or is forgotten:
