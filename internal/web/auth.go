@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 	"time"
 
@@ -139,15 +138,18 @@ func (d *dashboard) formFromHere(w http.ResponseWriter, r *http.Request, v *view
 	return true
 }
 
-// sameOrigin reports whether a form was posted from this host, as far as the browser says: one
-// that sends no Origin header passes, as the session's token is then what counts.
+// crossOrigin is the standard library's check of where a form was posted from. It goes by
+// Sec-Fetch-Site, which browsers send for every request, and compares Origin with Host only when
+// that header is missing. Origin alone is not enough here: the dashboard's
+// "Referrer-Policy: no-referrer" makes browsers send "Origin: null" with every form, its own
+// too, and a proxy in front may pass on a Host other than the one in the address bar.
+var crossOrigin = http.NewCrossOriginProtection()
+
+// sameOrigin reports whether a form was posted from this dashboard, as far as the browser says:
+// a request with neither header (not from a browser) passes, as the session's token is then
+// what counts.
 func sameOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	return err == nil && strings.EqualFold(u.Host, r.Host)
+	return crossOrigin.Check(r) == nil
 }
 
 // clientAddress is the visitor's address: the connection's, or, from a trusted proxy, the

@@ -134,3 +134,35 @@ func TestQRCode(t *testing.T) {
 	}
 	parsePage(t, svg)
 }
+
+// A form is judged as browsers send it: the dashboard's own form arrives with "Origin: null"
+// (its Referrer-Policy is no-referrer) and, behind a proxy, maybe with another Host, and must
+// pass; another site's must not.
+func TestSameOrigin(t *testing.T) {
+	for _, c := range []struct {
+		name, host, origin, fetchSite string
+		want                          bool
+	}{
+		{"own form, no-referrer", "upkeep.example.net", "null", "same-origin", true},
+		{"own form behind a proxy that rewrites Host", "10.0.0.5:8484", "https://upkeep.example.net", "same-origin", true},
+		{"typed or bookmarked", "upkeep.example.net", "", "none", true},
+		{"not a browser", "upkeep.example.net", "", "", true},
+		{"older browser, same host", "upkeep.example.net", "https://upkeep.example.net", "", true},
+		{"another site", "upkeep.example.net", "https://evil.example", "cross-site", false},
+		{"a sibling subdomain", "upkeep.example.net", "https://other.example.net", "same-site", false},
+		{"another site, older browser", "upkeep.example.net", "https://evil.example", "", false},
+		{"opaque origin, older browser", "upkeep.example.net", "null", "", false},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/login", nil)
+		req.Host = c.host
+		if c.origin != "" {
+			req.Header.Set("Origin", c.origin)
+		}
+		if c.fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", c.fetchSite)
+		}
+		if got := sameOrigin(req); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
