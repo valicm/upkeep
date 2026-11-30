@@ -5,8 +5,11 @@ package report
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/valicm/upkeep/internal/action"
 )
 
 // Schema is the format's version. A server accepts reports with this or an older schema.
@@ -24,6 +27,45 @@ type Report struct {
 	Containers []Container `json:"containers,omitempty"`
 	Backups    []Backup    `json:"backups,omitempty"`
 	Errors     []Problem   `json:"errors,omitempty"`
+	// Actions is what this machine lets the hub ask of it, from [actions] in its agent.toml.
+	// Nil: nothing, and the agent never asks the hub for work.
+	Actions *Actions `json:"actions,omitempty"`
+}
+
+// Actions is what a machine allows the hub to ask of it. The agent refuses anything else
+// whatever the hub sends; the hub uses this to show only the buttons that can work.
+type Actions struct {
+	Units      []string `json:"units,omitempty"`      // .service units it may restart
+	Containers []string `json:"containers,omitempty"` // containers it may restart
+	Recreate   []string `json:"recreate,omitempty"`   // containers it may pull again and recreate
+	OS         string   `json:"os,omitempty"`         // "security", "all", or empty for no OS updates
+	Reboot     bool     `json:"reboot,omitempty"`
+	Keys       []string `json:"keys,omitempty"` // the hub keys it trusts, "ed25519:<base64>"
+}
+
+// MaxActionTargets caps each list in Actions.
+const MaxActionTargets = 100
+
+// Allows reports whether the machine lets the hub ask for kind on target.
+func (a *Actions) Allows(kind action.Kind, target string) bool {
+	if a == nil {
+		return false
+	}
+	switch kind {
+	case action.RestartUnit:
+		return slices.Contains(a.Units, target)
+	case action.RestartContainer:
+		return slices.Contains(a.Containers, target)
+	case action.RecreateContainer:
+		return slices.Contains(a.Recreate, target)
+	case action.OSSecurity:
+		return a.OS == "security" || a.OS == "all"
+	case action.OSUpgrade:
+		return a.OS == "all"
+	case action.Reboot:
+		return a.Reboot
+	}
+	return false
 }
 
 // System identifies what the report is about. Name is the key: a later report with the same

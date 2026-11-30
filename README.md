@@ -8,7 +8,8 @@ failed or did not run.
 It is one static binary with two roles:
 
 - `upkeep agent` runs on a machine and pushes a report to the server every 15 minutes. It
-  only looks: it needs no root, refreshes nothing and changes nothing.
+  only looks: it needs no root, refreshes nothing and changes nothing, unless `[actions]` in
+  its own configuration says what the hub may ask of it (see [Actions](#actions)).
 - `upkeep server` stores the latest report of every system, asks appliances through their own
   APIs (OPNsense, Home Assistant), asks the container registries about the images in use,
   serves the dashboard and sends a digest mail.
@@ -100,6 +101,9 @@ are not asked about.
 | `GET /api/v1/state` | systems, registry answers and findings as JSON, with the shared token |
 | `DELETE /api/v1/systems/<name>` | forget a system that no longer exists, with the shared token |
 | `GET /api/v1/morphgate` | the map's systems as a [MorphGate feed](https://morphgate.com/docs/cloud-sources), with the feed's own token |
+| `GET /api/v1/actions` | the next action for the system whose own token asks, signed; 204 when there is none |
+| `POST /api/v1/actions/<id>/result` | what that agent says about the action |
+| `/login`, `/enrol/<token>`, `/activity` | with `login = "users"`: signing in, a one-time link to set it up, and the log |
 | `GET /healthz` | `ok` |
 
 The map adds to what the agents report what `[map]` in `server.toml` names: the user for the
@@ -192,6 +196,57 @@ in the volume `upkeep-data`. See the comments in [deploy/quadlet/upkeep.containe
 | OPNsense, FreeBSD | [deploy/opnsense](deploy/opnsense/README.md): `install.sh`, an `rc.d` service and OPNsense's boot hook. Usually not needed: the server can ask the firewall itself |
 | Home Assistant OS | [deploy/homeassistant/upkeep-agent](deploy/homeassistant/upkeep-agent/README.md): a local app. Usually not needed either |
 
+## Signing in
+
+`[dashboard]` in `server.toml` says how. `login = "basic"` is one user and password as HTTP
+basic auth, enough on a LAN. `login = "users"` is for a dashboard on the internet: people sign
+in with a password and a six-digit code from an authenticator app (TOTP), or one of ten recovery
+codes. Users are made on the server's machine, never from the web:
+
+```sh
+upkeep server user add alice -url https://upkeep.example.net    # prints a link that works once, for 24 hours
+upkeep server user reset alice      # a new link; the old password, code and sessions stop working
+upkeep server user list
+upkeep server user remove alice
+```
+
+The link sets the password (at least 12 characters), shows the TOTP secret as a QR code, asks
+for a first code and shows the recovery codes once. Passwords are hashed with Argon2id; a code
+works once. After five failed sign-ins for a name or from an address in 15 minutes, the next
+waits a minute, then twice as long each time, up to an hour. Sessions end after 12 hours
+unused and after 7 days at most. Every sign-in, failure and action is in `/activity`. Behind a
+reverse proxy, name it in `trusted_proxies` so that the log and the limit see the visitor's
+address, not the proxy's.
+
+## Actions
+
+With `login = "users"` and `[actions]` in `server.toml`, a system's page offers what that
+system's agent allows: restart a unit, restart or recreate a container, install security
+updates or all updates, reboot. Nothing else exists: there is no action that runs a command
+the hub sends.
+
+- **Each machine decides.** `[actions]` in its `agent.toml` lists the units and containers and
+  says whether OS updates and a reboot are allowed. The agent refuses anything else, whatever
+  the hub asks. A machine without the table never asks the hub for work.
+- **Every action is signed** with the hub's Ed25519 key (`upkeep server keygen <file>`), and
+  the agent checks it against the public key in its `[actions] keys`. A proxy that ends TLS in
+  front of the hub, or whoever can write to its database, still cannot make an agent run
+  anything. An action is good for five minutes and runs once.
+- **The agent asks; nothing connects to it.** It asks every 30 seconds, with its system's own
+  token (`[tokens]`), never the shared one.
+- **The agent stays unprivileged.** OS updates and the reboot run in units upkeep ships
+  (`upkeep-os@.service`, `upkeep-reboot.service`), and a polkit rule lets the agent's user
+  start those and restart the units it lists, nothing else:
+  `upkeep agent -print-polkit > /etc/polkit-1/rules.d/50-upkeep-agent.rules`. See
+  [deploy/systemd](deploy/systemd/README.md#actions).
+- **Containers, Docker and Podman alike.** One run by a systemd unit (a Quadlet) is restarted
+  through the unit; another through the runtime's API. Recreating pulls the image again and
+  recreates it, through Docker Compose (its labels say how) or the container's unit.
+- **Weighty actions ask for the code again**: OS updates and a reboot, unless a code was
+  entered in the last ten minutes.
+- **Machines still update themselves.** An action runs the same thing sooner; a hub that is
+  down stops nothing.
+
 ## What to know before relying on it
 
 - **The server speaks plain HTTP.** Tokens and reports cross the network in the clear. On a
@@ -201,8 +256,11 @@ in the volume `upkeep-data`. See the comments in [deploy/quadlet/upkeep.containe
   It names every machine and what is out of date on it.
 - **The shared token can report any name**, so one agent could overwrite another system's row.
   Give a system a token of its own in `[tokens]` and only that token can report it.
-- **Access to a container runtime's socket is root.** The agent only reads from it, but the
-  socket cannot tell. Decide per machine.
+- **Access to a container runtime's socket is root.** The agent only reads from it, apart from
+  the container actions `[actions]` allows, but the socket cannot tell. Decide per machine.
+- **The hub's action key is what the agents trust.** Whoever has it can ask every agent for
+  what it allows. Keep it as you keep the hub itself, and give agents a new key in `keys` before
+  retiring the old one.
 - **The server only knows systems that reported once.** An agent that was never set up right
   is not on the dashboard at all; check for `report sent` in its log after installing.
 - **An OPNsense API key can do more than read.** OPNsense has one privilege for the whole

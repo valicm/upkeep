@@ -41,6 +41,66 @@ var migrations = []string{
 	) STRICT;`,
 	// 2: a remark on a registry check that worked but may be incomplete.
 	`ALTER TABLE image_checks ADD COLUMN note TEXT NOT NULL DEFAULT '';`,
+	// 3: the login (users, their enrolment links, recovery codes, sessions, failed sign-ins),
+	// the activity log, and the queue of actions. Times in these tables are fixed-width text
+	// (fixedTime), so that comparing them as text is comparing them as times.
+	`CREATE TABLE users (
+		name          TEXT PRIMARY KEY,
+		password_hash TEXT NOT NULL, -- Argon2id, PHC format; empty until enrolled
+		totp_secret   TEXT NOT NULL, -- base32; empty until enrolled
+		totp_step     INTEGER NOT NULL, -- the last TOTP step accepted
+		created_at    TEXT NOT NULL
+	) STRICT;
+	CREATE TABLE enrolments (
+		token_hash  TEXT PRIMARY KEY, -- SHA-256 of the link's token
+		user        TEXT NOT NULL REFERENCES users (name) ON DELETE CASCADE,
+		totp_secret TEXT NOT NULL,
+		expires_at  TEXT NOT NULL
+	) STRICT;
+	CREATE TABLE recovery_codes (
+		user      TEXT NOT NULL REFERENCES users (name) ON DELETE CASCADE,
+		code_hash TEXT NOT NULL,
+		used_at   TEXT NOT NULL, -- empty while unused
+		PRIMARY KEY (user, code_hash)
+	) STRICT;
+	CREATE TABLE sessions (
+		id_hash    TEXT PRIMARY KEY, -- SHA-256 of the cookie's value
+		user       TEXT NOT NULL REFERENCES users (name) ON DELETE CASCADE,
+		csrf       TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		last_seen  TEXT NOT NULL,
+		code_at    TEXT NOT NULL, -- when a TOTP code was last entered here
+		address    TEXT NOT NULL
+	) STRICT;
+	CREATE TABLE login_failures (
+		key      TEXT PRIMARY KEY, -- "user:<name>" or "addr:<address>"
+		count    INTEGER NOT NULL,
+		first_at TEXT NOT NULL,
+		last_at  TEXT NOT NULL
+	) STRICT;
+	CREATE TABLE audit (
+		id      INTEGER PRIMARY KEY,
+		at      TEXT NOT NULL,
+		user    TEXT NOT NULL,
+		address TEXT NOT NULL,
+		event   TEXT NOT NULL,
+		detail  TEXT NOT NULL
+	) STRICT;
+	CREATE INDEX audit_at ON audit (at);
+	CREATE TABLE actions (
+		id           TEXT PRIMARY KEY,
+		system       TEXT NOT NULL,
+		kind         TEXT NOT NULL,
+		target       TEXT NOT NULL,
+		requested_by TEXT NOT NULL,
+		issued_at    TEXT NOT NULL,
+		expires_at   TEXT NOT NULL,
+		state        TEXT NOT NULL,
+		delivered_at TEXT NOT NULL,
+		finished_at  TEXT NOT NULL,
+		result       TEXT NOT NULL -- action.Result as JSON; empty until there is one
+	) STRICT;
+	CREATE INDEX actions_system ON actions (system, state, issued_at);`,
 }
 
 // SQLite is the Store a server runs on: one file, no other process needed. It also is the

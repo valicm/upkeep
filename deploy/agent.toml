@@ -130,3 +130,21 @@ token_file = "/etc/upkeep/token"
 #check_every = "12h"                   # not more often than this (the least is 12h)
 #check_wait = "2m"                     # how long to wait for the result of that look
 #timezone = "Europe/Zagreb"            # the firewall's time zone; default: this machine's
+
+# What the hub may ask this machine to do, from its dashboard. Without this table the agent
+# only looks, and never asks the hub for work. The hub needs [actions] and login = "users" in
+# its server.toml, and this machine a token of its own there ([tokens]).
+#
+# What needs root runs in units upkeep ships (upkeep-os@.service, upkeep-reboot.service, see
+# deploy/systemd), which a polkit rule lets the agent's user start:
+#   upkeep agent -print-polkit > /etc/polkit-1/rules.d/50-upkeep-agent.rules
+# Write the rule again after changing this table.
+#[actions]
+#keys = ["ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # the hub's public key; "upkeep server keygen" prints it
+#units = ["caddy.service"]       # .service units the hub may restart
+#containers = ["wg-easy"]        # containers the hub may restart; one run by a systemd unit is restarted through it
+#recreate = ["gitea"]            # containers the hub may pull again and recreate: Docker Compose ones, or Podman ones run by a unit
+#os = "security"                 # "off" (the default), "security", or "all" for every pending package
+#reboot = false                  # true lets the hub reboot this machine
+#reboot_unit = "homelab-reboot.service"   # a unit of this machine that reboots safely; default: upkeep-reboot.service
+#poll = "30s"                    # how often the agent asks the hub (the least is 10s)

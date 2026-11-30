@@ -1,0 +1,13 @@
+# /etc/systemd/system/upkeep-reboot.service
+#
+# A reboot asked for from the dashboard, for a machine with no safe-reboot unit of its own
+# ([actions] reboot_unit names one, such as one that waits for backups). It waits a minute
+# first, so that the agent can tell the hub it started.
+
+[Unit]
+Description=upkeep: reboot, asked for from the dashboard
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/sleep 60
+ExecStart=/usr/bin/systemctl reboot

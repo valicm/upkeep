@@ -1,0 +1,16 @@
+{{define "content"}}
+<section class="narrow">
+<h1>Sign in</h1>
+{{if .Error}}<p class="alert"><span class="m m-crit">{{.Error}}</span></p>{{end}}
+<form class="form" method="post" action="{{.Root}}login">
+<label for="user">User</label>
+<input id="user" name="user" type="text" value="{{.User}}" autocomplete="username" autocapitalize="none" spellcheck="false" required="required" autofocus="autofocus" />
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required="required" />
+<label for="code">Code from your authenticator app</label>
+<input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" required="required" />
+<p class="mu sm">Lost the phone? A recovery code goes in the same box.</p>
+<button type="submit" class="primary">Sign in</button>
+</form>
+</section>
+{{end}}

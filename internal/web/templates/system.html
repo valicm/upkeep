@@ -93,6 +93,22 @@
 </section>
 {{end}}
 
+{{with .Actions}}{{if .On}}
+<section id="actions">
+<h2>Actions</h2>
+{{if .Offered}}
+{{if .Untrusted}}<p class="alert"><span class="m m-warn">This machine does not trust this hub's key, so it will refuse every action.</span> Add it to <code>keys</code> in <code>[actions]</code> of its agent.toml: <code class="secret">{{.Key}}</code></p>{{end}}
+<ul class="actions">
+{{range .Offered}}<li><a class="button{{if .Weighty}} weighty{{end}}" href="{{.Href}}">{{.Title}}{{if .Target}} <code>{{.Target}}</code>{{end}}</a></li>
+{{end}}
+</ul>
+{{else}}
+<p class="empty">This machine allows no action. What it allows is set in <code>[actions]</code> of its agent.toml.</p>
+{{end}}
+{{if .Recent}}{{template "action-rows" (dict "Actions" .Recent "CSRF" .CSRF)}}{{end}}
+</section>
+{{end}}{{end}}
+
 <section>
 <h2>Raw report</h2>
 <details id="raw">

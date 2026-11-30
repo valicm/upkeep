@@ -1,0 +1,28 @@
+{{define "content"}}
+<h1>Activity</h1>
+<section>
+<h2>Actions{{if .Actions}} <span class="cnt">{{len .Actions}}</span>{{end}}</h2>
+{{if .Actions}}{{template "action-rows" .}}{{else}}<p class="empty">No action was asked for yet.</p>{{end}}
+</section>
+<section>
+<h2>Log{{if .Log}} <span class="cnt">{{len .Log}}</span>{{end}}</h2>
+{{if .Log}}
+<div class="tw"><table class="t stack cols c-audit">
+<thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Detail</th><th scope="col">From</th></tr></thead>
+<tbody>
+{{range .Log}}
+<tr data-row="">
+<th scope="row">{{template "time" .At}}</th>
+<td data-label="Who">{{.User}}</td>
+<td data-label="What">{{.Event}}</td>
+<td data-label="Detail">{{.Detail}}</td>
+<td data-label="From" class="mono">{{.Address}}</td>
+</tr>
+{{end}}
+</tbody>
+</table></div>
+{{else}}
+<p class="empty">Nothing was logged yet.</p>
+{{end}}
+</section>
+{{end}}

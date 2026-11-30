@@ -32,11 +32,29 @@ token_file = "/etc/upkeep/token"
 #[tokens]
 #backup-pi = "/etc/upkeep/tokens/backup-pi"
 
-# A password for the dashboard (HTTP basic auth). Without this table the dashboard is open to
-# whoever can reach the port.
+# How people sign in to the dashboard. Without this table the dashboard is open to whoever
+# can reach the port.
+#   login = "basic": one user and password_file, as HTTP basic auth (the default when user is set).
+#   login = "users": people with a password and a TOTP code from an authenticator app, made
+#                    with "upkeep server user add <name>"; needed for [actions].
 #[dashboard]
+#login = "users"
+# For login = "basic":
 #user = "admin"
 #password_file = "/etc/upkeep/dashboard-password"
+# For login = "users":
+#session_idle = "12h"            # a session that was not used for this long ends
+#session_max = "7d"              # and every session ends after this long
+#secure_cookies = true           # the session cookie only over https; false only for plain http on a LAN
+#trusted_proxies = ["127.0.0.1"] # proxies in front whose X-Forwarded-For names the visitor, for the
+#                                # activity log and the limit on failed sign-ins
+
+# Actions from the dashboard: signed-in users can ask an agent to restart a unit or a container,
+# install updates or reboot, as far as that agent's own [actions] allows. Needs login = "users".
+# The key signs every action; "upkeep server keygen" makes it and prints the public half, which
+# goes into the agents' [actions] keys.
+#[actions]
+#key_file = "/etc/upkeep/action-key"
 
 # The map page (/map) shows each system's addresses, where SSH listens and the ports its
 # containers publish, as the agents report them. This table adds the user for the SSH lines

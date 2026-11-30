@@ -306,3 +306,32 @@ details[open] > summary { margin-bottom: 0.3rem; }
 .sel { user-select: all; cursor: text; }
 .c-map td { overflow-wrap: anywhere; }
 .c-map td div + div { margin-top: 0.15rem; }
+
+/* Forms: the sign-in, the enrolment, the confirmation of an action. */
+.narrow { max-width: 34rem; }
+.form { display: grid; gap: 0.35rem; margin: 1rem 0; }
+.form label { font-weight: 600; margin-top: 0.6rem; }
+.form input[type="text"], .form input[type="password"] {
+  font: inherit; padding: 0.45rem 0.55rem; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--surface); color: var(--text);
+}
+.form input:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+.form button { justify-self: start; margin-top: 0.8rem; }
+.form > a { justify-self: start; }
+button, .button {
+  font: inherit; cursor: pointer; display: inline-block; padding: 0.4rem 0.8rem; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--text); text-decoration: none;
+}
+button:hover, .button:hover { border-color: var(--muted); }
+.primary { border-color: var(--link); color: var(--link); font-weight: 600; }
+.weighty { border-color: var(--warn); color: var(--warn); }
+.alert { padding: 0.6rem 0.8rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.signout { display: inline-flex; gap: 0.4rem; align-items: center; margin: 0; }
+form.inline { display: inline; margin: 0; }
+form.inline button { padding: 0.1rem 0.5rem; font-size: 0.9em; }
+ul.actions { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+ul.codes { list-style: none; padding: 0; columns: 2; font-size: 1.1em; }
+ul.codes li { margin: 0.2rem 0; }
+.qrbox { background: #ffffff; padding: 0.5rem; display: inline-block; border-radius: 6px; }
+.qrbox .qr { width: 14rem; height: 14rem; display: block; }
+.secret { word-break: break-all; user-select: all; }

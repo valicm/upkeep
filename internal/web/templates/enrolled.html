@@ -1,0 +1,11 @@
+{{define "content"}}
+<section class="narrow">
+<h1>Your sign-in is ready</h1>
+<p>These are your recovery codes. Each signs you in once in place of the app's code, if the phone is lost. <strong>They are shown only now:</strong> keep them somewhere safe, apart from the phone.</p>
+<ul class="codes">
+{{range .Codes}}<li><code>{{.}}</code></li>
+{{end}}
+</ul>
+<p><a class="button primary" href="{{.Root}}login">Sign in</a></p>
+</section>
+{{end}}

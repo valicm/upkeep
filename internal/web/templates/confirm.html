@@ -1,0 +1,19 @@
+{{define "content"}}
+<section class="narrow">
+<h1>{{.Title}}{{if .Target}} <code>{{.Target}}</code>{{end}}</h1>
+<p>On <a href="{{.SystemHref}}">{{.System}}</a>: {{.What}}</p>
+<p class="mu sm">The agent picks it up within a minute. It is not done if the agent does not ask for it within five minutes.</p>
+{{if .Error}}<p class="alert"><span class="m m-crit">{{.Error}}</span></p>{{end}}
+<form class="form" method="post" action="{{.PostHref}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}" />
+<input type="hidden" name="kind" value="{{.Kind}}" />
+<input type="hidden" name="target" value="{{.Target}}" />
+{{if .NeedsCode}}
+<label for="code">This changes the machine itself: the code from your authenticator app</label>
+<input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" required="required" autofocus="autofocus" />
+{{end}}
+<button type="submit" class="primary">{{.Title}}</button>
+<a href="{{.SystemHref}}">Cancel</a>
+</form>
+</section>
+{{end}}

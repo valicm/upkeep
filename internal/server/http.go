@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"io"
@@ -43,6 +44,10 @@ type api struct {
 	dashboardUser     string // empty: the dashboard asks for no password
 	dashboardPassword *secretHash
 	dashboard         http.Handler
+
+	actions   store.Actions      // nil: no actions
+	accounts  store.Accounts     // nil: no users, and no activity log
+	actionKey ed25519.PrivateKey // signs what agents are handed; nil: actions are off
 }
 
 func (a *api) handler() http.Handler {
@@ -51,6 +56,8 @@ func (a *api) handler() http.Handler {
 	mux.HandleFunc("/api/v1/state", a.state)
 	mux.HandleFunc("/api/v1/systems/", a.forget)
 	mux.HandleFunc("/api/v1/morphgate", a.morphgate)
+	mux.HandleFunc("/api/v1/actions", a.actionFor)
+	mux.HandleFunc("/api/v1/actions/", a.actionResult)
 	mux.HandleFunc("/healthz", a.health)
 	mux.HandleFunc("/", a.pages)
 	return mux

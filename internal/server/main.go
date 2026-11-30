@@ -14,14 +14,22 @@
 //	GET  /api/v1/morphgate
 //	                      the map's systems as a MorphGate feed, with the feed's own token
 //	                      ([morphgate]); 404 when the feed is off.
+//	GET  /api/v1/actions  the next action for the system whose own token asks, signed; 204 when
+//	                      there is none, 404 when [actions] is off.
+//	POST /api/v1/actions/<id>/result
+//	                      what the agent says about that action.
 //	GET  /healthz         "ok", for a supervisor.
-//	everything else       the dashboard, behind its password when [dashboard] sets one.
+//	everything else       the dashboard, behind its password or its users ([dashboard] login).
+//
+// Besides serving, "upkeep server user ..." manages the dashboard's users and "upkeep server
+// keygen <file>" makes the key that signs actions.
 //
 // Errors of the API are JSON: {"error": "..."}.
 package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"flag"
 	"fmt"
@@ -36,6 +44,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/valicm/upkeep/internal/action"
 	"github.com/valicm/upkeep/internal/demo"
 	"github.com/valicm/upkeep/internal/model"
 	"github.com/valicm/upkeep/internal/registry"
@@ -56,6 +65,14 @@ const (
 func Main(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	if len(args) > 0 {
+		switch args[0] {
+		case "user":
+			return userCommand(ctx, args[1:], os.Stdout, os.Stderr, time.Now)
+		case "keygen":
+			return keygenCommand(args[1:], os.Stdout, os.Stderr)
+		}
+	}
 	return run(ctx, args, surroundings{stderr: os.Stderr})
 }
 
@@ -100,6 +117,8 @@ func run(ctx context.Context, args []string, env surroundings) error {
 
 	a := &api{now: time.Now, log: log, version: version.Version}
 	var mapView web.Map
+	var login web.Login
+	var actions web.Actions
 	if *demoMode {
 		st := store.NewMemory()
 		if err := demo.Fill(work, st, time.Now()); err != nil {
@@ -142,6 +161,24 @@ func run(ctx context.Context, args []string, env surroundings) error {
 		mapView = cfg.mapView()
 		a.agentToken, a.systemTokens = cfg.agentToken, cfg.systemTokens
 		a.dashboardUser, a.dashboardPassword = cfg.Dashboard.User, cfg.dashboardPassword
+		if cfg.Dashboard.Login == loginUsers {
+			a.accounts = st
+			login = web.Login{
+				Accounts: st, SecureCookies: cfg.secureCookies(), TrustedProxies: cfg.trustedProxies,
+				SessionIdle: time.Duration(cfg.Dashboard.SessionIdle), SessionMax: time.Duration(cfg.Dashboard.SessionMax),
+			}
+			if users, err := st.Users(work); err == nil && len(users) == 0 {
+				log.Warn("login = \"users\" and no user exists yet: upkeep server user add <name>")
+			}
+			if !cfg.secureCookies() {
+				log.Warn("secure_cookies = false: the session cookie is sent over plain http as well")
+			}
+		}
+		if cfg.actionKey != nil {
+			a.actions, a.actionKey = st, cfg.actionKey
+			actions = web.Actions{Queue: st, Key: action.KeyString(cfg.actionKey.Public().(ed25519.PublicKey))}
+			log.Info("actions are on", "key", actions.Key)
+		}
 		a.feedToken, a.feed = cfg.morphgateToken, cfg.feedOptions()
 		a.polled = map[string]bool{}
 		for _, c := range connectors {
@@ -153,7 +190,7 @@ func run(ctx context.Context, args []string, env surroundings) error {
 		if cfg.agentToken == nil && len(cfg.systemTokens) == 0 {
 			log.Warn("no token_file and no [tokens]: reports from agents are refused")
 		}
-		if cfg.Dashboard.User == "" {
+		if cfg.Dashboard.Login == loginNone {
 			log.Info("the dashboard asks for no password: [dashboard] is not set")
 		}
 
@@ -171,7 +208,8 @@ func run(ctx context.Context, args []string, env surroundings) error {
 			"connector_interval", sched.ConnectorInterval.String(), "registry_interval", sched.RegistryInterval.String(),
 			"mail", cfg.Mail.Enabled())
 	}
-	a.dashboard = web.Handler(web.Options{Store: a.store, Policy: a.policy, Now: a.now, Version: a.version, Map: mapView})
+	a.dashboard = web.Handler(web.Options{Store: a.store, Policy: a.policy, Now: a.now, Version: a.version, Map: mapView,
+		Login: login, Actions: actions})
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

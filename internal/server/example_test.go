@@ -21,7 +21,7 @@ func TestDeployExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decode := func(text string) *Config {
+	decode := func(text string, adjust ...func(*Config)) *Config {
 		t.Helper()
 		var cfg Config
 		if err := toml.NewDecoder(strings.NewReader(text)).DisallowUnknownFields().Decode(&cfg); err != nil {
@@ -30,6 +30,9 @@ func TestDeployExample(t *testing.T) {
 				t.Fatalf("unknown settings:\n%s", strict.String())
 			}
 			t.Fatal(err)
+		}
+		for _, f := range adjust {
+			f(&cfg)
 		}
 		cfg.setDefaults()
 		if err := cfg.validate(); err != nil {
@@ -49,7 +52,14 @@ func TestDeployExample(t *testing.T) {
 
 	// With everything switched on.
 	all := configtest.Uncomment(string(raw))
-	full := decode(all)
+	// The example shows both ways of signing in, which exclude each other: it is valid with
+	// login = "users" once basic auth's two lines are left out.
+	full := decode(all, func(c *Config) {
+		if c.Dashboard.Login != loginUsers {
+			t.Errorf("the example's login is %q, want %q", c.Dashboard.Login, loginUsers)
+		}
+		c.Dashboard.User, c.Dashboard.PasswordFile = "", ""
+	})
 	doc, err := configtest.Document(all)
 	if err != nil {
 		t.Fatal(err)

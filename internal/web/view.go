@@ -31,6 +31,8 @@ type page struct {
 	Generated timeView
 	Clock     string // when the page was built, as a time of day
 	Live      bool   // the page shows state, so the script keeps it fresh
+	User      string // who is signed in; empty without a login
+	CSRF      string // the session's form token
 }
 
 // sysView is one system, prepared for every page that shows it.
@@ -844,4 +846,5 @@ type systemPage struct {
 	S       sysView
 	Raw     string // the stored report as JSON
 	RawHref string
+	Actions actionsView
 }

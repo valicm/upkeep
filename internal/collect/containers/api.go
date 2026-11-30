@@ -67,6 +67,7 @@ type listedPort struct {
 
 // inspected is what GET /containers/{id}/json adds to the list.
 type inspected struct {
+	ID    string `json:"Id"`
 	Name  string `json:"Name"`
 	Image string `json:"Image"` // the image's ID
 	State struct {

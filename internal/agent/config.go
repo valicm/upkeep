@@ -47,6 +47,9 @@ type Config struct {
 	// them better itself. Each only runs when its table is there.
 	HomeAssistant *homeassistant.Config `toml:"homeassistant"`
 	OPNsense      *opnsense.Config      `toml:"opnsense"`
+	// What the hub may ask this machine to do. Without the table, nothing: the agent only
+	// looks, and never asks the hub for work.
+	Actions *ActionsConfig `toml:"actions"`
 }
 
 // Duration is a time.Duration that a configuration file writes as "15m" or "1h30m". It is a
@@ -132,7 +135,19 @@ func (c *Config) check() error {
 	if c.Timeout.Duration <= 0 {
 		return fmt.Errorf("timeout %s must be more than nothing", c.Timeout)
 	}
+	if c.Actions != nil {
+		return c.Actions.check()
+	}
 	return nil
+}
+
+// base is the server's address without a path of the API: what endpoint is built from.
+func (c *Config) base() (string, error) {
+	endpoint, err := c.endpoint()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(endpoint, "/api/v1/report"), nil
 }
 
 // endpoint returns the URL reports go to. It is only needed, and only checked, when the

@@ -11,6 +11,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/valicm/upkeep/internal/agent"
+	"github.com/valicm/upkeep/internal/osupdate"
 	"github.com/valicm/upkeep/internal/server"
 	"github.com/valicm/upkeep/internal/version"
 )
@@ -26,6 +27,8 @@ func main() {
 		err = agent.Main(os.Args[2:])
 	case "server":
 		err = server.Main(os.Args[2:])
+	case "os-update":
+		err = osupdate.Main(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println(version.String())
 	default:
@@ -42,5 +45,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   upkeep agent   [flags]   report this machine's pending updates and backups to a server
   upkeep server  [flags]   collect reports, poll appliances, serve the dashboard
+  upkeep server user ...   manage the dashboard's users (login = "users")
+  upkeep server keygen <file>   make the key that signs actions
+  upkeep os-update security|all   install updates; run by upkeep-os@.service as root
   upkeep version`)
 }

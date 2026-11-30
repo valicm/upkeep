@@ -7,6 +7,7 @@ Four files, for a Debian (or any systemd) machine. Everything below runs as root
 | `upkeep.sysusers` | `/etc/sysusers.d/upkeep.conf` | the user and group `upkeep` |
 | `upkeep-agent.service` | `/etc/systemd/system/` | the agent, as that user |
 | `upkeep-podman.socket`, `upkeep-podman.service` | `/etc/systemd/system/` | only on machines with rootful Podman: a socket the agent may use |
+| `upkeep-os@.service`, `upkeep-reboot.service` | `/etc/systemd/system/` | only with `[actions]`: OS updates and a reboot asked for from the dashboard |
 
 ```sh
 install -m 0755 upkeep-linux-amd64 /usr/local/bin/upkeep          # or -arm64, -armv7
@@ -75,3 +76,33 @@ A machine with Podman installed and no socket the agent can find is reported as 
 
 Docker: add the agent's user to the group `docker` (`usermod -aG docker upkeep`), with the
 same warning, and the default `/var/run/docker.sock` is found by itself.
+
+## Actions
+
+Only for a machine whose `agent.toml` has `[actions]`: what the hub may ask of it. The agent
+keeps running as `upkeep`; what needs root runs in two units of upkeep's, and a polkit rule
+lets the agent's user start exactly those and restart exactly the units it lists.
+
+```sh
+apt-get install polkitd unattended-upgrades       # polkit decides what a user may ask of systemd
+install -m 0644 upkeep-os@.service upkeep-reboot.service /etc/systemd/system/
+systemctl daemon-reload
+upkeep agent -print-polkit > /etc/polkit-1/rules.d/50-upkeep-agent.rules
+systemctl restart upkeep-agent
+```
+
+- **Write the rule again** after changing `[actions]`: it lists the units by name. It asks
+  the container runtime which unit runs each container in `containers` and `recreate`, so run
+  it where the agent's socket is reachable; it says so when it cannot find one.
+- **The machine needs a token of its own** on the hub (`[tokens]` in `server.toml`): actions
+  are never handed to the shared token.
+- **OS updates** run `upkeep os-update security|all` as root: `unattended-upgrade` for security
+  updates (so that package is needed for `os = "security"`), or `apt-get dist-upgrade` without
+  prompts, keeping changed configuration files, for `os = "all"`; `dnf` on the Fedora family.
+  What it prints goes to `/var/log/upkeep/os-<mode>.log`, and back to the dashboard.
+- **A reboot** waits a minute after the agent says it started. A machine with a safe-reboot
+  unit of its own (one that waits for backups, say) names it in `reboot_unit`.
+- **Docker Compose**: recreating a container runs `docker compose pull` and `up -d --no-deps`
+  for its service, as the agent's user, so that user needs the `docker` group (as for the
+  container rows) and read access to the Compose files.
+

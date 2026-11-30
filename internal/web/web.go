@@ -8,6 +8,19 @@
 //	/map                         every system's addresses, SSH, names and published ports
 //	/static/{file}               the stylesheet, two scripts and the icon
 //
+// With a Login, every page but these needs a session:
+//
+//	/login                       sign in with a password and a TOTP or recovery code
+//	/logout                      (POST) sign out
+//	/enrol/{token}               a one-time link: set a password and a TOTP secret
+//	/activity                    the activity log and the latest actions of every system
+//
+// With Actions as well, a system's page offers what its agent allows:
+//
+//	/systems/{name}/actions/new          (GET) what an action does, and the button that asks for it
+//	/systems/{name}/actions              (POST) queue it
+//	/systems/{name}/actions/{id}/cancel  (POST) take it back before the agent picks it up
+//
 // The pages are rendered on the server and are complete without JavaScript. Every address in
 // them is relative, so a reverse proxy may serve the dashboard at "/" or under any prefix it
 // strips. What needs attention is decided by model.Findings alone; this package only adds how
@@ -50,6 +63,8 @@ type Options struct {
 	Now     func() time.Time // nil: time.Now
 	Version string           // shown in the footer
 	Map     Map              // what the map page shows beside the reports
+	Login   Login            // with Accounts set, pages need a session
+	Actions Actions          // with Queue set (and a Login), a system's page can ask its agent to act
 
 	// findings stands in for model.Findings in this package's tests.
 	findings findingsFunc
@@ -62,6 +77,11 @@ type findingsFunc func([]model.SystemState, map[string]model.ImageCheck, time.Ti
 // then at worst show up as text.
 const contentSecurityPolicy = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; " +
 	"connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// loginSecurityPolicy is the same with the dashboard's own forms allowed: sign-in, sign-out and
+// actions post to this origin, and to nowhere else.
+const loginSecurityPolicy = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; " +
+	"connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 // storeTimeout bounds one page's reads, so a stuck database gives an error page and not a
 // browser tab that spins forever.
@@ -78,7 +98,19 @@ func Handler(opts Options) http.Handler {
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
-	d := &dashboard{opts: opts, pages: parsePages()}
+	if opts.Login.Accounts == nil {
+		opts.Actions = Actions{} // nobody acts without having signed in
+	}
+	if opts.Login.Issuer == "" {
+		opts.Login.Issuer = "upkeep"
+	}
+	if opts.Login.SessionIdle == 0 {
+		opts.Login.SessionIdle = 12 * time.Hour
+	}
+	if opts.Login.SessionMax == 0 {
+		opts.Login.SessionMax = 7 * 24 * time.Hour
+	}
+	d := &dashboard{opts: opts, pages: parsePages(), hashing: make(chan struct{}, 2)}
 	d.static, d.asset = loadStatic()
 
 	mux := http.NewServeMux()
@@ -90,21 +122,36 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /systems/{name}/report.json", d.rawReport)
 	mux.HandleFunc("GET /static/{file}", d.staticFile)
 	mux.HandleFunc("/", d.notFound)
-	return secure(mux)
+	if opts.Login.Accounts == nil {
+		return secure(mux, contentSecurityPolicy)
+	}
+	mux.HandleFunc("GET /login", d.loginForm)
+	mux.HandleFunc("POST /login", d.login)
+	mux.HandleFunc("POST /logout", d.logout)
+	mux.HandleFunc("GET /enrol/{token}", d.enrolForm)
+	mux.HandleFunc("POST /enrol/{token}", d.enrol)
+	mux.HandleFunc("GET /activity", d.activity)
+	if opts.Actions.Queue != nil {
+		mux.HandleFunc("GET /systems/{name}/actions/new", d.confirmAction)
+		mux.HandleFunc("POST /systems/{name}/actions", d.requestAction)
+		mux.HandleFunc("POST /systems/{name}/actions/{id}/cancel", d.cancelAction)
+	}
+	return secure(d.requireLogin(mux), loginSecurityPolicy)
 }
 
 type dashboard struct {
-	opts   Options
-	pages  map[string]*template.Template
-	static map[string]asset
-	asset  string // changes whenever a static file does
+	opts    Options
+	pages   map[string]*template.Template
+	static  map[string]asset
+	asset   string        // changes whenever a static file does
+	hashing chan struct{} // how many password hashes may run at once
 }
 
 // secure sets the headers every response carries.
-func secure(next http.Handler) http.Handler {
+func secure(next http.Handler, policy string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		h.Set("Content-Security-Policy", policy)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		// Release notes are on other hosts: they need not learn this dashboard's address.
@@ -116,8 +163,9 @@ func secure(next http.Handler) http.Handler {
 // parsePages builds one template set per page: the layout, the shared parts and the page.
 func parsePages() map[string]*template.Template {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"overview", "updates", "backups", "map", "system", "message"} {
-		pages[name] = template.Must(template.New("layout.html").Funcs(template.FuncMap{"count": count}).ParseFS(templateFS,
+	for _, name := range []string{"overview", "updates", "backups", "map", "system", "message",
+		"login", "enrol", "enrolled", "confirm", "activity"} {
+		pages[name] = template.Must(template.New("layout.html").Funcs(template.FuncMap{"count": count, "dict": dict}).ParseFS(templateFS,
 			"templates/layout.html", "templates/parts.html", "templates/"+name+".html"))
 	}
 	return pages
@@ -188,7 +236,7 @@ func rootFor(r *http.Request) string {
 }
 
 func (d *dashboard) page(r *http.Request, now time.Time, nav, title string) page {
-	return page{
+	p := page{
 		Live:      true,
 		Title:     title,
 		Nav:       nav,
@@ -198,6 +246,10 @@ func (d *dashboard) page(r *http.Request, now time.Time, nav, title string) page
 		Generated: newTimeView(now, now),
 		Clock:     now.Format("15:04:05"),
 	}
+	if v := viewerOf(r); v != nil {
+		p.User, p.CSRF = v.Name, v.CSRF
+	}
+	return p
 }
 
 // load reads the state once for one request and derives the findings from it.
@@ -288,6 +340,7 @@ func (d *dashboard) system(w http.ResponseWriter, r *http.Request) {
 		S:       snap.systemView(st, p.Root, newVerdicts(snap.findings), anchors{}),
 		Raw:     string(raw),
 		RawHref: systemHref(p.Root, name) + "/report.json",
+		Actions: d.actionsFor(r, st, p.Root, snap.now),
 	})
 }
 
@@ -351,4 +404,20 @@ func (d *dashboard) render(w http.ResponseWriter, r *http.Request, status int, n
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	w.Write(buf.Bytes())
+}
+
+// dict makes a map of its arguments, taken in pairs, to hand a shared part more than one value.
+func dict(pairs ...any) (map[string]any, error) {
+	if len(pairs)%2 != 0 {
+		return nil, errors.New("dict takes pairs")
+	}
+	m := make(map[string]any, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		k, ok := pairs[i].(string)
+		if !ok {
+			return nil, errors.New("dict keys are strings")
+		}
+		m[k] = pairs[i+1]
+	}
+	return m, nil
 }

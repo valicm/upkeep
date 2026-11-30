@@ -1,11 +1,13 @@
 package server
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/valicm/upkeep/internal/action"
 	"github.com/valicm/upkeep/internal/connect/homeassistant"
 	"github.com/valicm/upkeep/internal/connect/opnsense"
 	"github.com/valicm/upkeep/internal/model"
@@ -44,6 +47,7 @@ type Config struct {
 	MorphGate     MorphGateConfig        `toml:"morphgate"`
 	Policy        PolicyConfig           `toml:"policy"`
 	Mail          notify.Config          `toml:"mail"`
+	Actions       ActionsConfig          `toml:"actions"`
 	OPNsense      []opnsense.Config      `toml:"opnsense"`
 	HomeAssistant []homeassistant.Config `toml:"homeassistant"`
 
@@ -53,14 +57,41 @@ type Config struct {
 	systemTokens      map[string]secretHash
 	dashboardPassword *secretHash
 	morphgateToken    *secretHash
+	actionKey         ed25519.PrivateKey
+	trustedProxies    []netip.Prefix
 }
 
-// DashboardConfig is the optional [dashboard] table: a password for the pages. Without it
-// the dashboard is open to whoever can reach the port.
+// DashboardConfig is the optional [dashboard] table: how people sign in to the pages.
+//
+//   - login = "none": the dashboard is open to whoever can reach the port.
+//   - login = "basic": one user and password_file, as HTTP basic auth.
+//   - login = "users": users with a password and a TOTP code, made with "upkeep server user".
+//
+// Without login, it is "basic" when user is set and "none" otherwise.
 type DashboardConfig struct {
+	Login        string `toml:"login"`
 	User         string `toml:"user"`
 	PasswordFile string `toml:"password_file"`
+
+	// For login = "users".
+	SessionIdle    Duration `toml:"session_idle"`    // "12h" unless set
+	SessionMax     Duration `toml:"session_max"`     // "7d" unless set
+	SecureCookies  *bool    `toml:"secure_cookies"`  // true unless set: the dashboard is reached over https
+	TrustedProxies []string `toml:"trusted_proxies"` // proxies whose X-Forwarded-For names the visitor
 }
+
+// ActionsConfig is the optional [actions] table: with it, signed-in users can ask agents to
+// restart a unit, install updates or reboot, as far as each agent's own [actions] allows.
+type ActionsConfig struct {
+	KeyFile string `toml:"key_file"` // the hub's private key, made by "upkeep server keygen"
+}
+
+// Login modes of [dashboard].
+const (
+	loginNone  = "none"
+	loginBasic = "basic"
+	loginUsers = "users"
+)
 
 // MapConfig is the optional [map] table: what the map page adds to what the systems report.
 type MapConfig struct {
@@ -193,6 +224,18 @@ func (c *Config) setDefaults() {
 	if c.Policy.RebootWarnAge == 0 {
 		c.Policy.RebootWarnAge = Duration(def.RebootWarnAge)
 	}
+	if c.Dashboard.Login == "" {
+		c.Dashboard.Login = loginNone
+		if c.Dashboard.User != "" || c.Dashboard.PasswordFile != "" {
+			c.Dashboard.Login = loginBasic
+		}
+	}
+	if c.Dashboard.SessionIdle == 0 {
+		c.Dashboard.SessionIdle = Duration(12 * time.Hour)
+	}
+	if c.Dashboard.SessionMax == 0 {
+		c.Dashboard.SessionMax = Duration(7 * 24 * time.Hour)
+	}
 }
 
 func (c *Config) validate() error {
@@ -206,8 +249,33 @@ func (c *Config) validate() error {
 	if time.Duration(c.ConnectorInterval) < time.Minute {
 		return errors.New("connector_interval must be at least 1m")
 	}
-	if (c.Dashboard.User == "") != (c.Dashboard.PasswordFile == "") {
-		return errors.New("[dashboard] needs both user and password_file, or neither")
+	switch c.Dashboard.Login {
+	case loginNone, loginUsers:
+		if c.Dashboard.User != "" || c.Dashboard.PasswordFile != "" {
+			return fmt.Errorf("[dashboard] user and password_file are for login = \"basic\", not %q", c.Dashboard.Login)
+		}
+	case loginBasic:
+		if c.Dashboard.User == "" || c.Dashboard.PasswordFile == "" {
+			return errors.New("[dashboard] needs both user and password_file, or neither")
+		}
+	default:
+		return fmt.Errorf("[dashboard] login must be \"none\", \"basic\" or \"users\", not %q", c.Dashboard.Login)
+	}
+	if c.Dashboard.Login != loginUsers && (c.Dashboard.SecureCookies != nil || len(c.Dashboard.TrustedProxies) > 0) {
+		return errors.New("[dashboard] secure_cookies and trusted_proxies are for login = \"users\"")
+	}
+	if time.Duration(c.Dashboard.SessionIdle) < 5*time.Minute || c.Dashboard.SessionMax < c.Dashboard.SessionIdle {
+		return errors.New("[dashboard] session_idle must be at least 5m, and session_max at least session_idle")
+	}
+	for _, p := range c.Dashboard.TrustedProxies {
+		prefix, err := parsePrefix(p)
+		if err != nil {
+			return fmt.Errorf("[dashboard] trusted_proxies: %q is not an address or a range like 10.0.0.0/8", p)
+		}
+		c.trustedProxies = append(c.trustedProxies, prefix)
+	}
+	if c.Actions.KeyFile != "" && c.Dashboard.Login != loginUsers {
+		return errors.New("[actions] needs [dashboard] login = \"users\": nobody acts without signing in with a code")
 	}
 	if strings.Contains(c.Dashboard.User, ":") {
 		return errors.New("[dashboard] user must not contain a colon") // basic auth cannot carry one
@@ -351,6 +419,15 @@ func (c *Config) readSecrets() error {
 		}
 		c.morphgateToken = &h
 	}
+	if c.Actions.KeyFile != "" {
+		raw, err := readSecret(c.Actions.KeyFile, 1)
+		if err != nil {
+			return fmt.Errorf("[actions] key_file: %w", err)
+		}
+		if c.actionKey, err = action.ParsePrivateKey(raw); err != nil {
+			return fmt.Errorf("[actions] key_file %s: %w", c.Actions.KeyFile, err)
+		}
+	}
 	if c.Dashboard.PasswordFile != "" {
 		password, err := readSecret(c.Dashboard.PasswordFile, 1)
 		if err != nil {
@@ -378,6 +455,25 @@ func readSecret(path string, minLength int) (string, error) {
 		return "", fmt.Errorf("%s holds more than one line", path)
 	}
 	return secret, nil
+}
+
+// parsePrefix reads an address or a range: 10.0.0.1 is 10.0.0.1/32.
+func parsePrefix(s string) (netip.Prefix, error) {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		return p.Masked(), err
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+// secureCookies is [dashboard] secure_cookies with its default.
+func (c *Config) secureCookies() bool {
+	return c.Dashboard.SecureCookies == nil || *c.Dashboard.SecureCookies
 }
 
 // policy is the configured thresholds as the rest of upkeep wants them.

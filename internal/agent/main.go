@@ -3,6 +3,11 @@
 //
 // It needs no privileges: it reads, runs a few commands that only look, and makes one HTTP
 // request. Run it as a user of its own.
+//
+// With [actions] in its configuration it also asks the hub for work and does what it is
+// asked, as far as that table allows: restart a unit or a container, install updates,
+// reboot. What needs root runs in units upkeep ships, which a polkit rule lets this user
+// start ("upkeep agent -print-polkit" writes it).
 package agent
 
 import (
@@ -19,10 +24,12 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/valicm/upkeep/internal/collect"
+	"github.com/valicm/upkeep/internal/collect/containers"
 	"github.com/valicm/upkeep/internal/report"
 	"github.com/valicm/upkeep/internal/version"
 )
@@ -41,6 +48,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	configPath := flags.String("config", DefaultConfigPath, "configuration `file`")
 	once := flags.Bool("once", false, "send one report and exit; the exit status says whether the server took it")
 	printOnly := flags.Bool("print", false, "write the report to standard output as JSON and send nothing")
+	printPolkit := flags.Bool("print-polkit", false, "write the polkit rule that [actions] needs, and exit")
+	polkitUser := flags.String("polkit-user", "upkeep", "the `user` the agent runs as, for -print-polkit")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -66,6 +75,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return fmt.Errorf("this machine cannot report as %q: %w", name, err)
 	}
 
+	if *printPolkit {
+		if cfg.Actions == nil {
+			return errors.New("there is no [actions] table in the configuration, so the agent needs no polkit rule")
+		}
+		rule, notes := polkitRule(ctx, *cfg.Actions, *polkitUser, containers.Sockets(cfg.Containers), containers.Find)
+		for _, n := range notes {
+			fmt.Fprintln(stderr, "note:", n)
+		}
+		_, err := io.WriteString(stdout, rule)
+		return err
+	}
+
 	// No timestamps: systemd and syslog add their own.
 	logger := log.New(stderr, "", 0)
 	a := &agent{
@@ -78,6 +99,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		now:        time.Now,
 		sleep:      sleep,
 		jitter:     jitter,
+	}
+	if cfg.Actions != nil {
+		a.offer = cfg.Actions.offer()
 	}
 
 	if *printOnly {
@@ -103,7 +127,17 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return a.report(ctx, onceTries, time.Time{})
 	}
 	a.logf("upkeep agent %s: reporting as %q to %s every %s", version.String(), name, endpoint, a.interval)
+	var actions sync.WaitGroup
+	if cfg.Actions != nil {
+		base, _ := cfg.base()
+		if plainHTTP(base) {
+			a.logf("warning: actions over plain http: they are signed, but anyone on the way sees what is asked")
+		}
+		act := newActor(name, cfg, base, logger.Printf)
+		actions.Go(func() { act.loop(ctx) })
+	}
 	a.loop(ctx)
+	actions.Wait()
 	a.logf("stopped")
 	return nil
 }
@@ -118,6 +152,7 @@ type agent struct {
 	interval   time.Duration
 
 	behind map[int]<-chan collected // collectors that did not come back, see runCollector
+	offer  *report.Actions          // what [actions] allows, put into every report
 
 	send   func(ctx context.Context, body []byte) error
 	logf   func(format string, args ...any)

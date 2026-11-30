@@ -93,6 +93,8 @@ func (a *agent) build(ctx context.Context) *report.Report {
 		Schema: report.Schema,
 		System: report.System{Name: a.name, Source: "agent"},
 		Sent:   a.now().UTC(),
+		// What the machine allows is the configuration's to say, whatever runs below.
+		Actions: a.offer,
 	}
 	for i, c := range a.collectors {
 		if ctx.Err() != nil {
