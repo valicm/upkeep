@@ -17,6 +17,7 @@ import (
 
 	"github.com/valicm/upkeep/internal/action"
 	"github.com/valicm/upkeep/internal/collect/containers"
+	"github.com/valicm/upkeep/internal/osupdate"
 )
 
 var actNow = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
@@ -162,7 +163,7 @@ func TestActorRuns(t *testing.T) {
 	m.found["gitea"] = containers.Found{Name: "gitea", Engine: "docker", Socket: "/var/run/docker.sock", Labels: map[string]string{
 		"com.docker.compose.project": "git", "com.docker.compose.project.working_dir": "/srv/git",
 		"com.docker.compose.project.config_files": "/srv/git/compose.yaml", "com.docker.compose.service": "gitea"}}
-	m.files[filepath.Join(osLogDir, "os-all.log")] = "Setting up openssl (3.5.4)\n"
+	m.files[osupdate.LogFile("all")] = "Setting up openssl (3.5.4)\n"
 
 	run := func(k action.Kind, target string) action.Result {
 		t.Helper()
