@@ -4,7 +4,9 @@
 # installs the security updates, upkeep-os@all.service every pending package. It runs as root;
 # the agent only starts it, which the polkit rule from "upkeep agent -print-polkit" allows.
 # What the package manager says goes to /var/log/upkeep/os-<mode>.log, which the agent sends
-# back as the action's output, and to nowhere else.
+# back as the action's output, and to the journal. upkeep writes that file itself: with
+# StandardOutput=truncate: systemd would open it before LogsDirectory= makes the directory,
+# and the unit would fail on a machine that has none yet (status 209/STDOUT).
 
 [Unit]
 Description=upkeep: install %i updates, asked for from the dashboard
@@ -16,8 +18,6 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/upkeep os-update %i
-StandardOutput=truncate:/var/log/upkeep/os-%i.log
-StandardError=inherit
 LogsDirectory=upkeep
 LogsDirectoryMode=0755
 TimeoutStartSec=1h

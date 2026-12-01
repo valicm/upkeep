@@ -22,6 +22,7 @@ import (
 
 	"github.com/valicm/upkeep/internal/action"
 	"github.com/valicm/upkeep/internal/collect/containers"
+	"github.com/valicm/upkeep/internal/osupdate"
 	"github.com/valicm/upkeep/internal/report"
 	"github.com/valicm/upkeep/internal/version"
 )
@@ -61,8 +62,6 @@ const (
 	osUpdateTimeout = 65 * time.Minute
 	// seenKept is how many action IDs are remembered, so that none runs twice.
 	seenKept = 500
-	// osLogDir is where upkeep-os@.service writes what the package manager said.
-	osLogDir = "/var/log/upkeep"
 	// rebootUnit is the unit that reboots when the machine names none of its own.
 	rebootUnit = "upkeep-reboot.service"
 )
@@ -437,7 +436,7 @@ func (a *actor) recreateContainer(ctx context.Context, name string) action.Resul
 func (a *actor) osUpdate(ctx context.Context, mode string) action.Result {
 	unit := osUnit(mode)
 	out, err := a.systemctl(ctx, "start", unit)
-	log, _ := a.readFile(filepath.Join(osLogDir, "os-"+mode+".log"))
+	log, _ := a.readFile(osupdate.LogFile(mode))
 	out = append(out, log...)
 	if err != nil {
 		return failed(err, out, unit+" failed")

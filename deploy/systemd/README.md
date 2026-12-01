@@ -99,7 +99,8 @@ systemctl restart upkeep-agent
 - **OS updates** run `upkeep os-update security|all` as root: `unattended-upgrade` for security
   updates (so that package is needed for `os = "security"`), or `apt-get dist-upgrade` without
   prompts, keeping changed configuration files, for `os = "all"`; `dnf` on the Fedora family.
-  What it prints goes to `/var/log/upkeep/os-<mode>.log`, and back to the dashboard.
+  What it prints goes to `/var/log/upkeep/os-<mode>.log` (which it makes itself), to the
+  journal, and back to the dashboard.
 - **A reboot** waits a minute after the agent says it started. A machine with a safe-reboot
   unit of its own (one that waits for backups, say) names it in `reboot_unit`.
 - **Docker Compose**: recreating a container runs `docker compose pull` and `up -d --no-deps`
