@@ -53,21 +53,25 @@ func repoRoot(t *testing.T) string {
 	return root
 }
 
-// binary is the upkeep under test: UPKEEP_BIN, or a static build of this tree.
-func binary(t *testing.T) string {
+// binary is a build under test: of cmd/upkeep (the server here) or cmd/upkeep-agent (the
+// agents), named in env, or a static build of this tree.
+func binary(t *testing.T, cmd, env string) string {
 	t.Helper()
-	if bin := os.Getenv("UPKEEP_BIN"); bin != "" {
+	if bin := os.Getenv(env); bin != "" {
 		return bin
 	}
-	out := filepath.Join(t.TempDir(), "upkeep")
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-X github.com/valicm/upkeep/internal/version.Version=e2e", "-o", out, "./cmd/upkeep")
-	cmd.Dir = repoRoot(t)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building upkeep: %v\n%s", err, b)
+	out := filepath.Join(t.TempDir(), cmd)
+	build := exec.Command("go", "build", "-trimpath", "-ldflags", "-X github.com/valicm/upkeep/internal/version.Version=e2e", "-o", out, "./cmd/"+cmd)
+	build.Dir = repoRoot(t)
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building %s: %v\n%s", cmd, err, b)
 	}
 	return out
 }
+
+func serverBinary(t *testing.T) string { return binary(t, "upkeep", "UPKEEP_BIN") }
+func agentBinary(t *testing.T) string  { return binary(t, "upkeep-agent", "UPKEEP_AGENT_BIN") }
 
 func freePort(t *testing.T) string {
 	t.Helper()
@@ -752,7 +756,8 @@ func runAgent(t *testing.T, bin string, args ...string) (string, error) {
 // ---- the test ----
 
 func TestEndToEnd(t *testing.T) {
-	bin := binary(t)
+	bin := serverBinary(t)
+	agentBin := agentBinary(t)
 	dir := t.TempDir()
 	host, _ := os.Hostname()
 	workstation := "workstation-e2e"
@@ -848,7 +853,7 @@ state_dir = %q
 name = "home archive"
 path = %q
 `, listen, filepath.Join(dir, "token"), workstation, containers, filepath.Join(dir, "agent-state"), filepath.Join(backups, "*.tar")), 0o644)
-	out, err := runAgent(t, bin, "-config", agentConfig, "-once")
+	out, err := runAgent(t, agentBin, "-config", agentConfig, "-once")
 	t.Logf("agent on %s:\n%s", host, out)
 	if err != nil {
 		t.Fatalf("upkeep agent -once: %v", err)
@@ -928,7 +933,7 @@ exec setpriv --reuid=65534 --regid=65534 --clear-groups /usr/local/bin/upkeep ag
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		cmd := exec.CommandContext(ctx, "podman", "run", "--rm", "--name", "upkeep-e2e-debian", "--pull=never",
 			"--network", "host", "--security-opt", "label=disable",
-			"-v", bin+":/usr/local/bin/upkeep:ro", "-v", etc+":/etc/upkeep:ro", image, "sh", "-c", script)
+			"-v", agentBin+":/usr/local/bin/upkeep:ro", "-v", etc+":/etc/upkeep:ro", image, "sh", "-c", script)
 		t.Cleanup(func() { podman("rm", "-f", "-t", "0", "upkeep-e2e-debian") })
 		out, err := cmd.CombinedOutput()
 		cancel()
@@ -977,7 +982,7 @@ exec setpriv --reuid=65534 --regid=65534 --clear-groups /usr/local/bin/upkeep ag
 	ws := st.Systems[systems[workstation]].Report
 	t.Logf("%s: %s %s, kernel %s, %s; agent %s", workstation, ws.System.OS, ws.System.OSVersion, ws.System.Kernel, ws.System.Arch, ws.System.AgentVersion)
 	// "upkeep version" and the version in a report are the same words.
-	said, err := exec.Command(bin, "version").Output()
+	said, err := exec.Command(agentBin, "version").Output()
 	if err != nil {
 		t.Fatalf("upkeep version: %v", err)
 	}
@@ -1213,7 +1218,7 @@ const (
 
 // The demo needs nothing: no configuration, no agents, no network.
 func TestDemo(t *testing.T) {
-	bin := binary(t)
+	bin := serverBinary(t)
 	listen := freePort(t)
 	srv := startServer(t, bin, nil, "-demo", "-listen", listen)
 	overview := srv.page("/", "Systems 7 1 silent", "Need attention", "OS updates 19 4 security, 1 reboot", "Container updates 9", "Backups late or failed 3")
@@ -1241,7 +1246,7 @@ func TestLiveRegistries(t *testing.T) {
 		"docker.io/library/mariadb:11.4.13",
 		"docker.io/photoprism/photoprism:251130",
 	}
-	bin := binary(t)
+	bin := serverBinary(t)
 	dir := t.TempDir()
 	listen := freePort(t)
 	config := write(t, filepath.Join(dir, "server.toml"), fmt.Sprintf("listen = %q\ndata_dir = %q\ntoken_file = %q\n",

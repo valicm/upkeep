@@ -14,8 +14,9 @@ long-lived token.
 
 1. Copy this directory to the Home Assistant machine as `/addons/upkeep-agent` (Samba share
    "addons", or the SSH app).
-2. Copy the upkeep binary for the machine next to `config.yaml`, named `upkeep`:
-   `upkeep-linux-arm64` for a Raspberry Pi, Green or Yellow; `upkeep-linux-amd64` for a PC.
+2. Copy the agent binary for the machine next to `config.yaml`, named `upkeep`:
+   `upkeep-agent-linux-arm64` for a Raspberry Pi, Green or Yellow; `upkeep-agent-linux-amd64`
+   for a PC. (The whole `upkeep-linux-…` works too, at twice the size.)
 3. In Home Assistant: Settings, Apps, App store, the menu at the top right, "Check for
    updates". "upkeep agent" appears under "Local apps". Install it.
 4. On its Configuration tab set `server` (for example `http://upkeep.example.net:8484`) and

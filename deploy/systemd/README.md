@@ -10,7 +10,7 @@ Four files, for a Debian (or any systemd) machine. Everything below runs as root
 | `upkeep-os@.service`, `upkeep-reboot.service` | `/etc/systemd/system/` | only with `[actions]`: OS updates and a reboot asked for from the dashboard |
 
 ```sh
-install -m 0755 upkeep-linux-amd64 /usr/local/bin/upkeep          # or -arm64, -armv7
+install -m 0755 upkeep-agent-linux-amd64 /usr/local/bin/upkeep    # or -arm64, -armv7
 install -m 0644 upkeep.sysusers /etc/sysusers.d/upkeep.conf
 systemd-sysusers /etc/sysusers.d/upkeep.conf
 

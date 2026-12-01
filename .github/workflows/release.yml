@@ -1,7 +1,8 @@
 name: release
 
-# A pushed tag "v1.2.3" becomes the release "upkeep 1.2.3": the four static binaries and
-# SHA256SUMS, the file an installer checks its download against.
+# A pushed tag "v1.2.3" becomes the release "upkeep 1.2.3": for each of the four platforms
+# upkeep (agent and server) and upkeep-agent (the agent only), static, and SHA256SUMS, the file
+# an installer checks its download against.
 #   git tag v1.2.3 && git push origin v1.2.3
 
 on:
@@ -25,11 +26,15 @@ jobs:
         run: scripts/build.sh "$GITHUB_REF_NAME"
       - name: check the binaries
         run: |
-          for f in dist/upkeep-linux-amd64 dist/upkeep-linux-arm64 dist/upkeep-linux-armv7 dist/upkeep-freebsd-amd64; do
-            file "$f" | grep -q "statically linked" || { echo "$f is not static"; exit 1; }
+          for platform in linux-amd64 linux-arm64 linux-armv7 freebsd-amd64; do
+            for f in dist/upkeep-$platform dist/upkeep-agent-$platform; do
+              file "$f" | grep -q "statically linked" || { echo "$f is not static"; exit 1; }
+            done
           done
-          said=$(dist/upkeep-linux-amd64 version | head -n1)
-          [ "$said" = "${GITHUB_REF_NAME#v} linux/amd64" ] || { echo "the binary says: $said"; exit 1; }
+          for f in dist/upkeep-linux-amd64 dist/upkeep-agent-linux-amd64; do
+            said=$("$f" version | head -n1)
+            [ "$said" = "${GITHUB_REF_NAME#v} linux/amd64" ] || { echo "$f says: $said"; exit 1; }
+          done
           (cd dist && sha256sum -c SHA256SUMS)
       - name: release
         env:
@@ -38,4 +43,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
             --title "upkeep ${GITHUB_REF_NAME#v}" \
             dist/upkeep-linux-amd64 dist/upkeep-linux-arm64 dist/upkeep-linux-armv7 \
-            dist/upkeep-freebsd-amd64 dist/SHA256SUMS
+            dist/upkeep-freebsd-amd64 \
+            dist/upkeep-agent-linux-amd64 dist/upkeep-agent-linux-arm64 dist/upkeep-agent-linux-armv7 \
+            dist/upkeep-agent-freebsd-amd64 dist/SHA256SUMS

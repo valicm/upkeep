@@ -404,10 +404,17 @@ func TestVallicStartConfig(t *testing.T) {
 	}
 	token := write("token", sharedToken)
 	key := write("action-key", priv)
-	path := write("server.toml", `# Written by deploy/vallic/start.sh on every start. Edit the variables, not this file.
+	if err := os.Mkdir(filepath.Join(dir, "tokens"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	system := write("tokens/vpn-waw", strings.Repeat("s", 32))
+	path := write("server.toml", `# Written by deploy/vallic/start.sh on every start. Edit the files and variables it reads, not this one.
 listen = "0.0.0.0:8080"
 data_dir = "`+dir+`/data"
 token_file = "`+token+`"
+
+[tokens]
+"vpn-waw" = "`+system+`"
 
 [dashboard]
 login = "users"
@@ -421,6 +428,9 @@ key_file = "`+key+`"`)
 	}
 	if cfg.Dashboard.Login != loginUsers || len(cfg.trustedProxies) != 6 || cfg.actionKey == nil || !cfg.secureCookies() {
 		t.Errorf("loaded %+v", cfg.Dashboard)
+	}
+	if len(cfg.systemTokens) != 1 {
+		t.Errorf("system tokens: %d", len(cfg.systemTokens))
 	}
 }
 

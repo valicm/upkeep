@@ -7,18 +7,20 @@ server cannot reach the firewall's web interface, or on a plain FreeBSD machine.
 
 ## Install
 
-Copy this directory and `dist/upkeep-freebsd-amd64` to the firewall, then as root:
+Copy this directory and `dist/upkeep-agent-freebsd-amd64` to the firewall, then as root:
 
 ```sh
-sh install.sh upkeep-freebsd-amd64
+sh install.sh upkeep-agent-freebsd-amd64
 ```
+
+`upkeep-freebsd-amd64`, which has the server too, works the same at twice the size.
 
 It prints what is left to do: the server's address, the token, the API key, a look at the
 report, the start. It installs:
 
 | File | What it is |
 |---|---|
-| `/usr/local/bin/upkeep` | the binary |
+| `/usr/local/bin/upkeep` | the binary, under this name whichever of the two it is |
 | `/usr/local/etc/upkeep/agent.toml`, `token` | configuration and token, mode 0640, group `upkeep` |
 | `/usr/local/etc/rc.d/upkeep_agent` | the service: `service upkeep_agent start|stop|status` |
 | `/etc/rc.conf.d/upkeep_agent` | `upkeep_agent_enable="YES"` |

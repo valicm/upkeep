@@ -4,9 +4,10 @@
 //
 //	go test -tags e2e -count=1 -v -timeout 20m ./internal/e2e
 //
-// What is real: the binary (built here, or UPKEEP_BIN), its configuration files, the HTTP
-// between agent and server, SQLite, this machine's package manager, and with Podman at hand
-// its containers and a Debian container whose apt reports as a second machine.
+// What is real: the binaries (built here, or UPKEEP_BIN for the server and UPKEEP_AGENT_BIN
+// for the agents' upkeep-agent), their configuration files, the HTTP between agent and
+// server, SQLite, this machine's package manager, and with Podman at hand its containers and
+// a Debian container whose apt reports as a second machine.
 //
 // What is a stand-in: an OPNsense and a Home Assistant that answer with the connectors' own
 // test data, an appliance that accepts a connection and never says a word, and the container
