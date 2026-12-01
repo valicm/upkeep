@@ -21,6 +21,5 @@ port: 8080
 health:
   path: /healthz
 
-env:
-  required:
-    - UPKEEP_TOKEN
+# No variable is required: the tokens can be files in the private directory instead
+# (docs/vallic-cloud.md), and start.sh refuses to start without any.

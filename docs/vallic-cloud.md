@@ -7,39 +7,60 @@ reachable from all of them. On Vallic Cloud it runs as a Go project: `vallic.yam
 repository is the whole deployment. The platform builds the binary from the pushed commit,
 starts it on `PORT` and ends TLS in front of it.
 
-`deploy/vallic/start.sh` turns the environment's variables into the files the server reads,
-in the private directory, which outlives a release, and writes `server.toml` next to them.
-The database lives there too. Every start writes them again, so a changed variable takes effect
-with the next deploy or restart.
+`deploy/vallic/start.sh` puts together what the server reads: the secrets you keep as files in
+the private directory, which outlives every release, and the environment's variables. It
+writes `server.toml` there, next to the database. Everything is read again at every start, so a
+change takes effect with the next deploy or restart.
 
 1. **Create the project** in the console as a Go project, connect a fork of this repository,
    and choose the branch.
-2. **Make the action key**, if the dashboard is to send [actions](actions.md), on your own
-   computer:
+2. **Make the secrets** on your own computer, in a directory laid out as the private one is:
 
    ```sh
-   upkeep server keygen action-key    # prints the public key for the agents' [actions] keys
+   mkdir -p ~/upkeep-vallic/upkeep/tokens && cd ~/upkeep-vallic/upkeep && umask 077
+   openssl rand -hex 32 > token                    # the shared token, for the API
+   for s in vpn-hetzner vpn-waw console-main; do   # every system, by the name its agent reports
+     openssl rand -hex 32 > "tokens/$s"
+   done
+   upkeep server keygen action-key                 # for actions; prints the public key for the agents
    ```
 
-3. **Set the variables**, marked secret where they are:
+   | File | What it is |
+   |---|---|
+   | `token` | the shared token: the API (`/api/v1/state`, forgetting a system), and any system without its own |
+   | `tokens/<system>` | a system's own token, named after the system; actions need one |
+   | `action-key` | the hub's private key: with it, [actions](actions.md) are on |
+
+   Every file is optional, but there must be some token.
+3. **Copy them into the private directory.** This adds and overwrites files and removes
+   nothing, so the database next to them is safe:
+
+   ```sh
+   vallic mount upload production ~/upkeep-vallic --area private
+   ```
+
+   Keep `~/upkeep-vallic`: each agent needs its token from it.
+4. **Set the variables**, marked secret where they are:
 
    | Variable | What it is |
    |---|---|
-   | `UPKEEP_TOKEN` | required: the shared token, for the API and any system without its own |
-   | `UPKEEP_SYSTEM_TOKENS` | `name=token` pairs separated by spaces, one per system; a system needs its own for actions |
-   | `UPKEEP_ACTION_KEY` | the content of `action-key`: actions are on |
-   | `UPKEEP_DASHBOARD_USER`, `UPKEEP_DASHBOARD_PASSWORD` | basic auth instead of users; without them people [sign in](signing-in.md) with a password and a TOTP code |
-   | `UPKEEP_TRUSTED_PROXIES` | the proxies in front; default: private addresses, which is where the platform's proxy connects from |
    | `UPKEEP_URL` | the dashboard's address, for the link in the mail |
    | `UPKEEP_SMTP`, `UPKEEP_MAIL_FROM`, `UPKEEP_MAIL_TO` | the [digest mail](integrations.md#digest-mail); without `UPKEEP_SMTP` none is sent |
    | `UPKEEP_SMTP_USER`, `UPKEEP_SMTP_PASSWORD` | a relay that needs a login; STARTTLS is then on |
    | `UPKEEP_MAIL_SCHEDULE` | `daily 07:00` unless set |
+   | `UPKEEP_DASHBOARD_USER`, `UPKEEP_DASHBOARD_PASSWORD` | basic auth instead of users, and then no actions; without them people [sign in](signing-in.md) with a password and a TOTP code |
+   | `UPKEEP_TRUSTED_PROXIES` | the proxies in front; default: private addresses, which is where the platform's proxy connects from |
 
-4. **Deploy**, then add your domain under *Routing*.
-5. **Keep the dashboard to your addresses.** Under *Routing*, *Allowed addresses* lists the
+   The secrets can be variables instead of files: `UPKEEP_TOKEN`, `UPKEEP_SYSTEM_TOKENS`
+   (`name=token` pairs separated by spaces) and `UPKEEP_ACTION_KEY` (the content of
+   `action-key`). The same secret as both a file and a variable is an error, so it is always
+   clear which one counts.
+
+5. **Deploy**, then add your domain under *Routing*.
+6. **Keep the dashboard to your addresses.** Under *Routing*, *Allowed addresses* lists the
    addresses of the people who use the dashboard and of every machine with an agent. The
    dashboard names every machine it watches and what is out of date on it.
-6. **Add the first user**, in a shell on the environment (`vallic ssh production`):
+7. **Add the first user**, in a shell on the environment (`vallic ssh production`):
 
    ```sh
    /var/www/html/current/bin/upkeep server user add \
@@ -47,8 +68,11 @@ with the next deploy or restart.
    ```
 
    It prints a link that works once, for 24 hours.
-7. **Point the agents** at `https://upkeep.example.net`, each with its own token from
-   `UPKEEP_SYSTEM_TOKENS` and, for actions, the public key in `[actions] keys`.
+8. **Point the agents** at `https://upkeep.example.net`, each with its own token from
+   `tokens/` and, for actions, the public key in `[actions] keys`.
+
+**A new system later:** add its file to `~/upkeep-vallic/upkeep/tokens/`, upload again, and
+restart the environment. The server reads its tokens when it starts.
 
 Appliances the server polls itself ([OPNsense, Home Assistant](integrations.md)) are not
 set up by `start.sh`: a server on the internet usually cannot reach them, and their agents can
