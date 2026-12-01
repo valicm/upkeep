@@ -1,10 +1,9 @@
 # upkeep's server on Vallic Cloud: the dashboard and the API that agents report to.
 #
 # The variables it takes, and why its settings come from them rather than from a
-# server.toml in the repository, are in deploy/vallic/start.sh and
-# docs/plans/actions-and-login.md ("Running the hub on Vallic Cloud"). Keep the
-# environment's allowed addresses set (Routing tab): the dashboard lists every
-# machine it watches.
+# server.toml in the repository, are in deploy/vallic/start.sh and docs/vallic-cloud.md.
+# Keep the environment's allowed addresses set (Routing tab): the dashboard lists
+# every machine it watches.
 version: 1
 type: golang
 

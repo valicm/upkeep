@@ -6,7 +6,7 @@
 # which outlives a release, and starts the server on PORT. Every start writes them again, so
 # a changed variable takes effect with the next deploy or restart.
 #
-# Variables (set in the console; see docs/plans/actions-and-login.md):
+# Variables (set in the console; see docs/vallic-cloud.md):
 #   UPKEEP_TOKEN                 required: the shared token
 #   UPKEEP_SYSTEM_TOKENS         "name=token name=token": systems with a token of their own
 #   UPKEEP_DASHBOARD_USER        with UPKEEP_DASHBOARD_PASSWORD: basic auth for the pages instead
