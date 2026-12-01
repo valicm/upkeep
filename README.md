@@ -1,9 +1,29 @@
 # upkeep
 
-One page that says what needs attention on every machine of a small network: pending
-operating system packages and security updates, a reboot that waits, container images with
-something newer in the registry, firmware and app updates of appliances, and backups that
-failed or did not run.
+A dashboard for the machines of a small network: what needs updating, which backups failed,
+and the few routine fixes that follow, done from the same page.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img alt="The overview: the numbers, what needs attention, and every system in one table" src="docs/images/overview-light.png">
+</picture>
+
+- **What needs attention, on one page.** Pending operating system packages and security
+  updates, a reboot that waits, container images with something newer in the registry,
+  firmware and app updates of appliances, backups that failed or did not run, and machines
+  that stopped reporting.
+- **A few manual actions.** With a login (password and TOTP), a system's page can restart a
+  unit or a container, pull and recreate a container, install OS updates or reboot. Each
+  machine says which of these it allows, and there is no action that runs a command of the
+  hub's choosing.
+- **A few integrations.** Debian, Ubuntu, Fedora, Alpine and FreeBSD packages; Docker and
+  Podman containers, checked against Docker Hub, ghcr.io, lscr.io and quay.io; restic and
+  systemd backups; OPNsense and Home Assistant through their own APIs; a digest mail; a feed
+  for the [MorphGate](https://morphgate.com) SSH client.
+
+It is not monitoring: no graphs, no alerts by the minute. Nor does it replace the machines'
+own updates: they keep updating themselves, and upkeep shows whether they did and lets you
+nudge them.
 
 It is one static binary with two roles:
 
@@ -25,6 +45,9 @@ appliance the server cannot reach.
 scripts/build.sh                        # needs Go 1.27; puts the binaries into dist/
 dist/upkeep-linux-amd64 server -demo    # made-up systems on http://127.0.0.1:8484
 ```
+
+The demo has no login and no actions; those need a server with users (see
+[Signing in](#signing-in)).
 
 ## From nothing to a server and one agent
 
@@ -219,6 +242,11 @@ reverse proxy, name it in `trusted_proxies` so that the log and the limit see th
 address, not the proxy's.
 
 ## Actions
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/actions-dark.png">
+  <img alt="A system's actions: the buttons its agent allows, one action waiting and one done" src="docs/images/actions-light.png">
+</picture>
 
 With `login = "users"` and `[actions]` in `server.toml`, a system's page offers what that
 system's agent allows: restart a unit, restart or recreate a container, install security
