@@ -6,7 +6,9 @@ From nothing to a server and one agent. To keep them running, see
 [Self-hosting](self-hosting.md) or [Vallic Cloud](vallic-cloud.md).
 
 The binaries are `dist/upkeep-linux-amd64`, `-linux-arm64`, `-linux-armv7` and
-`-freebsd-amd64`. Copy the one for the machine to `/usr/local/bin/upkeep`.
+`-freebsd-amd64`. Copy the one for the machine to `/usr/local/bin/upkeep`. Next to each is
+`upkeep-agent-…`, the same agent without the server at half the size: on a machine that only
+reports, install that one instead, under the same name `/usr/local/bin/upkeep`.
 
 **The server**, on the machine that is to show the dashboard:
 

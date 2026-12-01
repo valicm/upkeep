@@ -40,10 +40,13 @@ jobs:
       - name: check the binaries
         run: |
           file dist/upkeep-*
-          for f in dist/upkeep-linux-amd64 dist/upkeep-linux-arm64 dist/upkeep-linux-armv7 dist/upkeep-freebsd-amd64; do
-            file "$f" | grep -q "statically linked" || { echo "$f is not static"; exit 1; }
+          for platform in linux-amd64 linux-arm64 linux-armv7 freebsd-amd64; do
+            for f in dist/upkeep-$platform dist/upkeep-agent-$platform; do
+              file "$f" | grep -q "statically linked" || { echo "$f is not static"; exit 1; }
+            done
           done
           dist/upkeep-linux-amd64 version
+          dist/upkeep-agent-linux-amd64 version
       - uses: actions/upload-artifact@v4
         with:
           name: upkeep

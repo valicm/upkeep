@@ -25,7 +25,8 @@ It is not monitoring: no graphs, no alerts by the minute. Nor does it replace th
 own updates: they keep updating themselves, and upkeep shows whether they did and lets you
 nudge them.
 
-It is one static binary with two roles:
+It is one static binary with two roles (and `upkeep-agent`, the agent alone at half the size,
+for the machines that only report):
 
 - `upkeep agent` runs on a machine and pushes a report to the server every 15 minutes. It
   only looks: it needs no root, refreshes nothing and changes nothing, unless `[actions]` in

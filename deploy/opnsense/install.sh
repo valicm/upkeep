@@ -2,14 +2,21 @@
 # Installs the upkeep agent on OPNsense, or on any FreeBSD. Run as root on the machine itself,
 # from a directory that holds this script, upkeep_agent, 50-upkeep, agent.toml and the binary:
 #
-#   sh install.sh [path/to/upkeep-freebsd-amd64]
+#   sh install.sh [path/to/upkeep-agent-freebsd-amd64]
+#
+# Without a path it takes upkeep-agent-freebsd-amd64 from that directory, or else
+# upkeep-freebsd-amd64 (the same agent, with the server too).
 #
 # It can be run again to put a newer binary in place: a configuration and a token that are
 # already there are left alone.
 set -eu
 
 dir=$(cd "$(dirname "$0")" && pwd)
-binary=${1:-$dir/upkeep-freebsd-amd64}
+binary=${1:-}
+if [ -z "$binary" ]; then
+	binary=$dir/upkeep-agent-freebsd-amd64
+	[ -f "$binary" ] || binary=$dir/upkeep-freebsd-amd64
+fi
 etc=/usr/local/etc/upkeep
 
 if [ "$(id -u)" != 0 ]; then
