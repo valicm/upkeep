@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,7 +108,7 @@ func TestUsersAndEnrolment(t *testing.T) {
 	}
 }
 
-func TestSessionsAndFailures(t *testing.T) {
+func TestSessions(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
 	now := time.Date(2026, 11, 30, 10, 0, 0, 500, time.UTC)
@@ -132,29 +135,219 @@ func TestSessionsAndFailures(t *testing.T) {
 		t.Errorf("an old session stayed: %v", err)
 	}
 
-	for i := 1; i <= 3; i++ {
-		n, err := s.Failure(ctx, "user:bob", now.Add(time.Duration(i)*time.Second), 15*time.Minute)
-		if err != nil || n != i {
-			t.Fatalf("failure %d: %d, %v", i, n, err)
-		}
-	}
-	if n, _, _ := s.Failures(ctx, "user:bob", now.Add(time.Minute), 15*time.Minute); n != 3 {
-		t.Errorf("%d failures", n)
-	}
-	// Past the window the count starts again.
-	if n, _ := s.Failure(ctx, "user:bob", now.Add(20*time.Minute), 15*time.Minute); n != 1 {
-		t.Errorf("after the window: %d", n)
-	}
-	s.ClearFailures(ctx, "user:bob")
-	if n, _, _ := s.Failures(ctx, "user:bob", now.Add(20*time.Minute), 15*time.Minute); n != 0 {
-		t.Errorf("after clearing: %d", n)
-	}
-
 	s.Audit(ctx, AuditEntry{At: now, User: "bob", Event: "sign-in"})
 	s.Audit(ctx, AuditEntry{At: now.Add(time.Second), User: "bob", Event: "sign-out"})
 	log, err := s.AuditLog(ctx, 10)
 	if err != nil || len(log) != 2 || log[0].Event != "sign-out" {
 		t.Errorf("audit %+v, %v", log, err)
+	}
+}
+
+func noPause(int) time.Duration { return 0 }
+
+// minutesAfterThree lets three tries pass. After the third a key waits three minutes, after the
+// fourth four, and so on.
+func minutesAfterThree(n int) time.Duration {
+	if n < 3 {
+		return 0
+	}
+	return time.Duration(n) * time.Minute
+}
+
+func TestTries(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	began := time.Date(2026, 11, 30, 10, 0, 0, 500, time.UTC)
+	const second, minute, day = time.Second, time.Minute, 24 * time.Hour
+	a, b, both := []string{"a"}, []string{"b"}, []string{"a", "b"}
+
+	for _, c := range []struct {
+		what  string
+		at    time.Duration // since began
+		keys  []string
+		n     int           // how many there are now, or
+		until time.Duration // when the wait ends
+	}{
+		{what: "the first", at: 0, keys: a, n: 1},
+		{what: "the second", at: 1 * second, keys: a, n: 2},
+		{what: "the third", at: 2 * second, keys: a, n: 3},
+		{what: "the fourth, too soon", at: 3 * second, keys: a, until: 3*minute + 2*second},
+		{what: "another key", at: 3 * second, keys: b, n: 1},
+		{what: "both, and one has to wait", at: 4 * second, keys: both, until: 3*minute + 2*second},
+		{what: "the other, which was not counted with it", at: 5 * second, keys: b, n: 2},
+		{what: "a moment before the wait ends", at: 3*minute + 2*second - 1, keys: a, until: 3*minute + 2*second},
+		{what: "the wait is over, and those before did not make it longer", at: 3*minute + 2*second, keys: a, n: 4},
+		{what: "a longer wait", at: 4 * minute, keys: a, until: 7*minute + 2*second},
+		{what: "both again: the higher count", at: 8 * minute, keys: both, n: 5},
+		{what: "the longer of two waits", at: 9 * minute, keys: both, until: 13 * minute},
+		{what: "the shorter one ends first", at: 11 * minute, keys: b, n: 4},
+		{what: "almost a day after the last", at: 8*minute + day - second, keys: a, n: 6},
+		{what: "more than a day after the last", at: 8*minute + 2*day, keys: both, n: 1},
+	} {
+		n, until, err := s.Try(ctx, began.Add(c.at), minutesAfterThree, c.keys...)
+		switch {
+		case err != nil:
+			t.Fatalf("%s: %v", c.what, err)
+		case c.until != 0 && !until.Equal(began.Add(c.until)):
+			t.Errorf("%s: until %v, want %v", c.what, until, began.Add(c.until))
+		case c.until == 0 && (n != c.n || !until.IsZero()):
+			t.Errorf("%s: %d tries, until %v, want %d", c.what, n, until, c.n)
+		}
+	}
+
+	// Clearing forgets the keys it names.
+	later := began.Add(3 * day)
+	s.Try(ctx, later, noPause, "a", "b", "c")
+	if err := s.ClearTries(ctx, "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		key  string
+		want int
+	}{{"a", 1}, {"b", 1}, {"c", 2}} {
+		if n, _, err := s.Try(ctx, later, noPause, c.key); err != nil || n != c.want {
+			t.Errorf("%s after clearing a and b: %d, %v, want %d", c.key, n, err, c.want)
+		}
+	}
+
+	// However many other keys there are, a try does not go through them. Pruning does.
+	stored := func(what string, want int) {
+		t.Helper()
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM login_failures`).Scan(&n); err != nil || n != want {
+			t.Errorf("%s: %d keys, %v, want %d", what, n, err, want)
+		}
+	}
+	later = later.Add(day + second)
+	s.Try(ctx, later, noPause, "a")
+	stored("a try a day later", 3)
+	if err := s.PruneTries(ctx, later); err != nil {
+		t.Error(err)
+	}
+	stored("pruned", 1)
+
+	// Of two requests the later one may be counted first. The earlier one counts all the same.
+	s.Try(ctx, later.Add(time.Millisecond), noPause, "d")
+	if n, until, err := s.Try(ctx, later, noPause, "d"); err != nil || n != 2 || !until.IsZero() {
+		t.Errorf("a try that was overtaken: %d, until %v, %v", n, until, err)
+	}
+}
+
+// However many tries come at once, each is counted after the one before it, and none fails
+// because another one writes to the database in between.
+func TestTriesAtOnce(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	const tries = 60
+
+	one, two := [][]string{{"a"}}, [][]string{{"a", "b"}, {"b", "a"}}
+	for _, c := range []struct {
+		what  string
+		keys  [][]string // taken in turn
+		pause func(int) time.Duration
+		want  int // how many are counted
+	}{
+		{"one key", one, noPause, tries},
+		{"one key that has to wait", one, minutesAfterThree, 3},
+		{"two keys", two, noPause, tries},
+		{"two keys that have to wait", two, minutesAfterThree, 3},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			s := openTest(t)
+			var all sync.WaitGroup
+			var mu sync.Mutex
+			var counted []int
+			for i := range tries {
+				all.Go(func() {
+					// Each with a time of its own, as requests have, and not in their order.
+					n, until, err := s.Try(ctx, now.Add(-time.Duration(i)*time.Millisecond), c.pause, c.keys[i%len(c.keys)]...)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if until.IsZero() {
+						mu.Lock()
+						counted = append(counted, n)
+						mu.Unlock()
+					}
+				})
+			}
+			all.Wait()
+
+			slices.Sort(counted)
+			for i, n := range counted {
+				if n != i+1 {
+					t.Fatalf("counted %v", counted)
+				}
+			}
+			if len(counted) != c.want {
+				t.Errorf("%d tries were counted, want %d", len(counted), c.want)
+			}
+			for _, key := range c.keys[0] {
+				if n, _, _ := s.Try(ctx, now, noPause, key); n != c.want+1 {
+					t.Errorf("the next try of %s is number %d, want %d", key, n, c.want+1)
+				}
+			}
+		})
+	}
+}
+
+// Links that are used at the same moment all work: one has to wait for the other, not to fail.
+func TestCompleteEnrolmentAtOnce(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	var names []string
+	for i := range 50 {
+		name := fmt.Sprint("alice", i)
+		names = append(names, name)
+		if err := s.AddUser(ctx, name, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveEnrolment(ctx, Enrolment{TokenHash: name, User: name, TOTPSecret: "SECRET", Expires: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var all sync.WaitGroup
+	for _, name := range names {
+		all.Go(func() {
+			if err := s.CompleteEnrolment(ctx, name, "hash", 1, []string{"a", "b"}); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		})
+	}
+	all.Wait()
+}
+
+func TestSignedInFrom(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	for _, e := range []AuditEntry{
+		{At: at, User: "alice", Address: "192.0.2.7", Event: EventSignIn, Detail: "with a recovery code, 9 left"},
+		{At: at, User: "alice", Address: "192.0.2.8", Event: "sign-in failed"},
+		{At: at.Add(1), User: "alice", Address: "192.0.2.7", Event: EventSignIn},
+		{At: at.Add(1), User: "alice", Address: "2001:db8::7", Event: EventEnrolled},
+		{At: at, User: "bob", Address: "192.0.2.9", Event: EventSignIn},
+	} {
+		if err := s.Audit(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		since      time.Time
+		alice, bob []string
+	}{
+		{at.Add(-time.Hour), []string{"192.0.2.7", "2001:db8::7"}, []string{"192.0.2.9"}},
+		{at, []string{"192.0.2.7", "2001:db8::7"}, []string{"192.0.2.9"}},
+		{at.Add(1), []string{"192.0.2.7", "2001:db8::7"}, nil},
+		{at.Add(2), nil, nil},
+	} {
+		got, err := s.SignedInFrom(ctx, c.since)
+		slices.Sort(got["alice"])
+		if err != nil || !slices.Equal(got["alice"], c.alice) || !slices.Equal(got["bob"], c.bob) {
+			t.Errorf("since %v: %v, %v, want %v and %v", c.since, got, err, c.alice, c.bob)
+		}
 	}
 }
 
@@ -179,10 +372,19 @@ func TestActionQueue(t *testing.T) {
 	if err != nil || !found || r.ID != "first" || r.State != ActionDelivered {
 		t.Fatalf("take: %+v %v %v", r, found, err)
 	}
-	// Nothing more while the first is unanswered.
-	if _, found, _ := s.TakeAction(ctx, "web1", now.Add(3*time.Second)); found {
-		t.Error("a second action was handed out while the first was running")
+	// An agent that asks again does not have the first, so the next one is its turn. Another
+	// system's question changes nothing.
+	s.TakeAction(ctx, "other", now.Add(3*time.Second))
+	if got, _ := s.Action(ctx, "first"); got.State != ActionDelivered {
+		t.Errorf("another system asked, and the first is %s", got.State)
 	}
+	if r, found, err := s.TakeAction(ctx, "web1", now.Add(3*time.Second)); err != nil || !found || r.ID != "second" {
+		t.Errorf("take again: %+v %v %v", r, found, err)
+	}
+	if got, _ := s.Action(ctx, "first"); got.State != ActionNoAnswer {
+		t.Errorf("the agent asked again, and the first is %s", got.State)
+	}
+	// If it has it all the same, its answer is taken.
 	if err := s.FinishAction(ctx, "first", "other", action.Result{Status: action.StatusDone}, now); !errors.Is(err, ErrState) {
 		t.Errorf("another system finished it: %v", err)
 	}
@@ -197,8 +399,9 @@ func TestActionQueue(t *testing.T) {
 		t.Errorf("finished action %+v", got)
 	}
 
-	// The second one, cancelled before it is picked up, is not handed out.
-	if err := s.CancelAction(ctx, "second", now); err != nil {
+	// One that is cancelled before it is picked up is not handed out.
+	add("third", now.Add(2*time.Second))
+	if err := s.CancelAction(ctx, "third", now); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, _ := s.TakeAction(ctx, "web1", now.Add(5*time.Second)); found {
@@ -231,7 +434,7 @@ func TestActionQueue(t *testing.T) {
 	}
 
 	list, err := s.RecentActions(ctx, "web1", 10)
-	if err != nil || len(list) != 5 || list[0].ID != "next" {
+	if err != nil || len(list) != 6 || list[0].ID != "next" {
 		t.Errorf("recent: %d, first %v, %v", len(list), list, err)
 	}
 	if n, _ := s.CountActionsSince(ctx, "web1", now.Add(30*time.Minute)); n != 2 {

@@ -46,6 +46,7 @@ type sysView struct {
 	Arch         string
 	Source       string
 	AgentVersion string
+	Booted       timeView
 	Received     timeView
 	Sent         timeView
 	Silent       bool
@@ -333,6 +334,7 @@ func (s *snapshot) systemView(st model.SystemState, root string, v verdicts, ids
 		Arch:         r.System.Arch,
 		Source:       r.System.Source,
 		AgentVersion: r.System.AgentVersion,
+		Booted:       newTimeView(r.System.Booted, s.now),
 		Received:     newTimeView(st.ReceivedAt, s.now),
 		Sent:         newTimeView(r.Sent, s.now),
 		Silent:       silent(st.ReceivedAt, s.now, s.policy),

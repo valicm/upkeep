@@ -2,12 +2,30 @@
 #
 # A reboot asked for from the dashboard, for a machine with no safe-reboot unit of its own
 # ([actions] reboot_unit names one, such as one that waits for backups). It waits a minute
-# first, so that the agent can tell the hub it started.
+# first, so that the agent can tell the hub it started, and then up to half an hour for a package
+# manager at work: it looks for the lock that apt or dnf holds on the package database, and for an
+# update from the dashboard, which takes that lock a little later. It also looks for locks against
+# shutdown, which anybody may hold: before systemd 257 "systemctl reboot" as root ignores them, and
+# from then on it is refused. Until the machine goes down, stopping the unit calls the reboot off.
 
 [Unit]
 Description=upkeep: reboot, asked for from the dashboard
 
 [Service]
-Type=oneshot
-ExecStart=/usr/bin/sleep 60
-ExecStart=/usr/bin/systemctl reboot
+# Not oneshot: needrestart may restart this unit at the end of apt. It would wait until a oneshot
+# is done, and that waits for apt.
+Type=simple
+# $$ is a $ for the shell.
+ExecStart=/bin/sh -c '\
+    sleep 60; \
+    for try in $$(seq 60); do \
+        why=$$(lslocks -n -o COMMAND,PID,PATH 2>/dev/null | grep -e /dpkg/lock-frontend -e /rpm/.rpm.lock); \
+        ! systemctl is-active upkeep-os@security.service upkeep-os@all.service | grep -q activating || why="an update from the dashboard is at work"; \
+        case $$(loginctl show-session -p BlockInhibited --value 2>/dev/null) in \
+            *shutdown*) why="a lock against shutdown is held: $$(systemd-inhibit --list --no-legend --no-pager | grep "shutdown.*block")" ;; \
+        esac; \
+        [ -n "$$why" ] || { systemctl reboot && exit 0; why="systemctl reboot was refused"; }; \
+        [ $$try -gt 1 ] || echo "waiting: $$why"; \
+        sleep 30; \
+    done; \
+    echo "gave up after half an hour: $$why"; exit 1'

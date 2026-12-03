@@ -214,6 +214,31 @@ func TestLoop(t *testing.T) {
 	}
 }
 
+// A report follows an action at once: it says what came of it.
+func TestLoopAfterAction(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	a := testAgent(&logs{})
+	a.sleep = sleep // 15 minutes
+	ended := make(chan struct{}, 1)
+	a.ended = ended
+	sent := 0
+	a.send = func(context.Context, []byte) error {
+		if sent++; sent == 3 {
+			cancel()
+		} else {
+			ended <- struct{}{}
+		}
+		return nil
+	}
+	done := make(chan struct{})
+	go func() { a.loop(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Errorf("after 30s it still waits")
+	}
+}
+
 // The real thing: Main, a real signal, a real (local) server.
 func TestMainStopsOnSIGTERM(t *testing.T) {
 	for _, k := range []string{"UPKEEP_SERVER", "UPKEEP_TOKEN_FILE", "UPKEEP_NAME", "UPKEEP_INTERVAL"} {

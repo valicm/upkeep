@@ -3,7 +3,12 @@ package host
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/valicm/upkeep/internal/report"
 	"github.com/valicm/upkeep/internal/version"
@@ -74,6 +79,89 @@ func TestCollect(t *testing.T) {
 	}
 }
 
+func TestBooted(t *testing.T) {
+	kernel := time.Date(2025, 9, 17, 10, 0, 0, 0, time.UTC)
+	// The line of the interrupts is long on a machine with many of them, and comes before btime.
+	const btime = "btime 1758103200\n"
+	stat := func(btime string) string {
+		return "cpu  2255 34 2290 22625563 6290 127 456 0 0 0\ncpu0 1132 34 1441 11311718 3675 127 438 0 0 0\n" +
+			"intr 114930548" + strings.Repeat(" 0", 40000) + "\nctxt 1990473\n" + btime +
+			"processes 2915\nprocs_running 1\nprocs_blocked 0\nsoftirq 183433 0 21755 12 39 1137 231 21459 2263\n"
+	}
+	// proc1 is /proc/1/stat of a process with that name and that field 22.
+	proc1 := func(name, start string) string {
+		return "1 (" + name + ") S 0 1 1 0 -1 4194560 78713 4183906 167 1913 61 402 11077 2612 20 0 1 0 " + start +
+			" 23789568 3391 18446744073709551615 1 1 0 0 0 0 671173123 4096 1260 0 0 0 17 3 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+	}
+	const day = 24 * time.Hour
+	tests := []struct {
+		name  string
+		goos  string // "" is linux
+		stat  string // "" is no /proc/stat
+		proc1 string // "" is no /proc/1/stat
+		want  time.Time
+	}{
+		{name: "a plain machine", stat: stat(btime), proc1: proc1("systemd", "29"), want: kernel},
+		{name: "process 1 took a while to start", stat: stat(btime), proc1: proc1("systemd", "1299"), want: kernel.Add(12 * time.Second)},
+		{name: "a container that started later than its host", stat: stat(btime), proc1: proc1("systemd", "25938042"),
+			want: kernel.Add(3*day + 3*time.Minute)},
+		{name: "a name with a space", stat: stat(btime), proc1: proc1("my init", "8640000"), want: kernel.Add(day)},
+		{name: "a name in parentheses of its own", stat: stat(btime), proc1: proc1("(sd-pam)", "8640000"), want: kernel.Add(day)},
+		{name: "a name that looks like the fields after it", stat: stat(btime), proc1: proc1("x) S 1 (2 3 4", "8640000"), want: kernel.Add(day)},
+
+		{name: "no /proc/1/stat", stat: stat(btime), want: kernel},
+		{name: "process 1 has no fields", stat: stat(btime), proc1: "\n", want: kernel},
+		{name: "process 1 has no name", stat: stat(btime), proc1: strings.Repeat("8640000 ", 60), want: kernel},
+		{name: "process 1 has a name and nothing after it", stat: stat(btime), proc1: "1 (systemd)", want: kernel},
+		{name: "process 1 is cut off before its start", stat: stat(btime), proc1: "1 (systemd) S 0 1 1 0 -1 4194560 78713 4183906 167 1913 61 402 11077 2612 20 0 1 0", want: kernel},
+		{name: "the start of process 1 is no number", stat: stat(btime), proc1: proc1("systemd", "soon"), want: kernel},
+		{name: "the start of process 1 is negative", stat: stat(btime), proc1: proc1("systemd", "-8640000"), want: kernel},
+		{name: "the start of process 1 is too large for a number", stat: stat(btime), proc1: proc1("systemd", "99999999999999999999"), want: kernel},
+		{name: "process 1 starts in the future", stat: stat(btime), proc1: proc1("systemd", "9223372036854775807"), want: kernel},
+
+		{name: "no /proc/stat", proc1: proc1("systemd", "29")},
+		{name: "nothing at all"},
+		{name: "no btime", stat: stat(""), proc1: proc1("systemd", "29")},
+		{name: "btime without a value", stat: stat("btime \n")},
+		{name: "btime is no number", stat: stat("btime yesterday\n")},
+		{name: "btime is zero", stat: stat("btime 0\n"), proc1: proc1("systemd", "8640000")},
+		{name: "btime is negative", stat: stat("btime -1758103200\n")},
+		{name: "btime is too large for a number", stat: stat("btime 99999999999999999999\n")},
+		{name: "btime is in the future", stat: stat("btime 1758103200000\n"), proc1: proc1("systemd", "29")},
+
+		// FreeBSD can have a /proc like Linux, for the programs it runs for Linux.
+		{name: "freebsd", goos: "freebsd", stat: stat(btime), proc1: proc1("init", "29")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			for path, content := range map[string]string{"/proc/stat": tt.stat, "/proc/1/stat": tt.proc1} {
+				if content == "" {
+					continue
+				}
+				path = filepath.Join(root, path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := &collector{root: root, goos: "linux", uname: func(context.Context) (string, error) { return "", nil }}
+			if tt.goos != "" {
+				c.goos = tt.goos
+			}
+			var r report.Report
+			if err := c.Collect(context.Background(), &r); err != nil {
+				t.Fatal(err)
+			}
+			if r.System.Booted != tt.want { // the zone as well: it must be UTC
+				t.Errorf("got %s, want %s", r.System.Booted, tt.want)
+			}
+		})
+	}
+}
+
 func TestOSVersion(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -128,5 +216,8 @@ func TestNewOnThisMachine(t *testing.T) {
 	}
 	if r.System.Kind == "" || r.System.Arch == "" || r.System.Source != "agent" || r.System.Kernel == "" {
 		t.Errorf("incomplete: %+v", r.System)
+	}
+	if b := r.System.Booted; b.After(time.Now()) || runtime.GOOS == "linux" && b.IsZero() {
+		t.Errorf("booted %s", b)
 	}
 }

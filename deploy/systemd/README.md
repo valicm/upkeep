@@ -11,7 +11,7 @@ Four files, for a Debian (or any systemd) machine. Everything below runs as root
 
 ```sh
 install -m 0755 upkeep-agent-linux-amd64 /usr/local/bin/upkeep    # or -arm64, -armv7
-install -m 0644 upkeep.sysusers /etc/sysusers.d/upkeep.conf
+install -D -m 0644 upkeep.sysusers /etc/sysusers.d/upkeep.conf
 systemd-sysusers /etc/sysusers.d/upkeep.conf
 
 install -d -m 0750 -g upkeep /etc/upkeep
@@ -24,8 +24,11 @@ systemctl enable --now upkeep-agent.service
 journalctl -u upkeep-agent.service -n 20
 ```
 
-The log says `report sent: ...` once the server took the first report. To see what the agent
-would send without sending it, as its own user:
+The log says `report sent: ...` once the server took the first report. To update, install the
+program and the units of the new release in the same way, then run `systemctl daemon-reload` and
+`systemctl restart upkeep-agent`.
+
+To see what the agent would send without sending it, as its own user:
 
 ```sh
 setpriv --reuid=upkeep --regid=upkeep --clear-groups /usr/local/bin/upkeep agent -config /etc/upkeep/agent.toml -print
@@ -100,9 +103,15 @@ systemctl restart upkeep-agent
   updates (so that package is needed for `os = "security"`), or `apt-get dist-upgrade` without
   prompts, keeping changed configuration files, for `os = "all"`; `dnf` on the Fedora family.
   What it prints goes to `/var/log/upkeep/os-<mode>.log` (which it makes itself), to the
-  journal, and back to the dashboard.
-- **A reboot** waits a minute after the agent says it started. A machine with a safe-reboot
-  unit of its own (one that waits for backups, say) names it in `reboot_unit`.
+  journal, and back to the dashboard. It waits up to ten minutes for another package manager
+  at work. A shutdown waits for it for up to 15 minutes. `systemctl stop` is refused, and
+  `systemctl kill` ends it wherever it is.
+- **A reboot** waits a minute after the agent says it started, and then up to half an hour for
+  a package manager at work, or for anybody else who holds a lock against shutdown. After that
+  `upkeep-reboot.service` fails, and its journal says who held the lock. Stopping the unit
+  calls the reboot off. A machine with a safe-reboot unit of its own (one that waits for
+  backups, say) names it in `reboot_unit`. Such a unit should not be `Type=oneshot`: needrestart
+  may restart it at the end of `apt`, and then `apt` hangs until it is done.
 - **Docker Compose**: recreating a container runs `docker compose pull` and `up -d --no-deps`
   for its service, as the agent's user, so that user needs the `docker` group (as for the
   container rows) and read access to the Compose files.

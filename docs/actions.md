@@ -17,8 +17,9 @@ the hub sends.
   the hub asks. A machine without the table never asks the hub for work.
 - **Every action is signed** with the hub's Ed25519 key (`upkeep server keygen <file>`), and
   the agent checks it against the public key in its `[actions] keys`. A proxy that ends TLS in
-  front of the hub, or whoever can write to its database, still cannot make an agent run
-  anything. An action is good for five minutes and runs once.
+  front of the hub still cannot make an agent run anything. Whoever can write to the hub's
+  database can: the hub signs the actions it finds there when an agent asks. Even then a
+  machine runs only what it allows. An action is good for five minutes and runs once.
 - **The agent asks; nothing connects to it.** It asks every 30 seconds, with its system's own
   token (`[tokens]`), never the shared one.
 - **The agent stays unprivileged.** OS updates and the reboot run in units upkeep ships
@@ -31,5 +32,11 @@ the hub sends.
   recreates it, through Docker Compose (its labels say how) or the container's unit.
 - **Weighty actions ask for the code again**: OS updates and a reboot, unless a code was
   entered in the last ten minutes.
-- **Machines still update themselves.** An action runs the same thing sooner; a hub that is
-  down stops nothing.
+- **An update goes on without the agent.** It runs in a unit of its own, and an agent that was
+  restarted meanwhile still reports how it ended. One that takes longer than 85 minutes is shown
+  as failed, and goes on. A machine that is shut down by other means waits up to 15 minutes for it.
+- **A reboot waits for a package manager at work**, for up to half an hour. With an agent from
+  0.5.2 on, the machine's next report confirms it: "started" becomes "done", with the time the
+  machine started, or "failed" when it still hasn't rebooted after three hours.
+- **Machines still update themselves.** An action runs the same thing sooner, and waits up to
+  ten minutes when the machine is already at it; a hub that is down stops nothing.

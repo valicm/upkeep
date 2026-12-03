@@ -24,8 +24,8 @@ func AsCollector(s Source) collect.Collector { return sourceCollector{s: s} }
 // AsSelf is AsCollector for an agent that runs on the appliance itself: an app inside Home
 // Assistant, an agent on the firewall. There the host only knows a container's or a kernel's
 // name, and the appliance knows what it is: its kind, the name of its operating system and
-// its version are taken from the source. The system's name, the running kernel and the
-// architecture stay the agent's.
+// its version are taken from the source, and so is when it started. The system's name, the
+// running kernel and the architecture stay the agent's.
 func AsSelf(s Source) collect.Collector { return sourceCollector{s: s, self: true} }
 
 type sourceCollector struct {
@@ -53,6 +53,7 @@ func (c sourceCollector) Collect(ctx context.Context, r *report.Report) error {
 		if r.System.Kernel == "" {
 			r.System.Kernel = got.System.Kernel
 		}
+		r.System.Booted = got.System.Booted // the host only knows when the agent's container started
 	}
 	if got.Packages != nil && r.Packages == nil {
 		r.Packages = got.Packages

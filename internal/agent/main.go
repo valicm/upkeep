@@ -134,6 +134,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			a.logf("warning: actions over plain http: they are signed, but anyone on the way sees what is asked")
 		}
 		act := newActor(name, cfg, base, logger.Printf)
+		a.ended = act.ended
 		actions.Go(func() { act.loop(ctx) })
 	}
 	a.loop(ctx)
@@ -153,6 +154,7 @@ type agent struct {
 
 	behind map[int]<-chan collected // collectors that did not come back, see runCollector
 	offer  *report.Actions          // what [actions] allows, put into every report
+	ended  <-chan struct{}          // says that an action ended, see wait; nil without [actions]
 
 	send   func(ctx context.Context, body []byte) error
 	logf   func(format string, args ...any)
@@ -169,10 +171,25 @@ func (a *agent) loop(ctx context.Context) {
 		if err := a.report(ctx, 0, next); err != nil && ctx.Err() == nil {
 			a.logf("report not delivered: %v", err)
 		}
-		if !a.sleep(ctx, next.Sub(a.now())) {
+		if !a.wait(ctx, next.Sub(a.now())) {
 			return
 		}
 	}
+}
+
+// wait sleeps until the next report is due. After an action that is at once: the dashboard would
+// go on showing the updates that were just installed.
+func (a *agent) wait(ctx context.Context, d time.Duration) bool {
+	due, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-a.ended:
+			cancel()
+		case <-due.Done():
+		}
+	}()
+	return a.sleep(due, d) || ctx.Err() == nil
 }
 
 // report builds one report and delivers it.

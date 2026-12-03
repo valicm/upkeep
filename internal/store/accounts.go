@@ -54,9 +54,15 @@ type AuditEntry struct {
 	At      time.Time
 	User    string
 	Address string
-	Event   string // "sign-in", "sign-in failed", "action requested", ...
+	Event   string // EventSignIn, "sign-in failed", "action requested", ...
 	Detail  string
 }
+
+// The events that SignedInFrom looks for: a sign-in that worked, and a link that was used.
+const (
+	EventSignIn   = "sign-in"
+	EventEnrolled = "enrolled"
+)
 
 // ActionRecord is one action and what became of it.
 type ActionRecord struct {
@@ -67,7 +73,8 @@ type ActionRecord struct {
 	Result      action.Result
 }
 
-// The states of an action. Pending and delivered are open; the others are final.
+// The states of an action. Pending and delivered are open; the others are final, except that a
+// reboot goes on from started to done or failed.
 const (
 	ActionPending   = "pending"   // waiting for its agent
 	ActionDelivered = "delivered" // the agent has it
@@ -80,9 +87,13 @@ const (
 	ActionNoAnswer  = "no answer" // picked up, and no result came back
 )
 
-// ActionAnswerTimeout is how long a delivered action may take before it counts as unanswered.
-// The longest an agent lets one run is an OS upgrade's hour.
+// ActionAnswerTimeout is how long a delivered action may take before it counts as unanswered. It
+// has to be longer than the 85 minutes for which an agent watches an OS update.
 const ActionAnswerTimeout = 90 * time.Minute
+
+// RebootTimeout is how long after its start a reboot may take. upkeep-reboot.service gives up
+// after half an hour, but a machine's own unit (reboot_unit) may wait longer for its work.
+const RebootTimeout = 3 * time.Hour
 
 // Accounts is what the login needs from storage.
 type Accounts interface {
@@ -115,11 +126,20 @@ type Accounts interface {
 	// createdBefore.
 	DeleteSessions(ctx context.Context, idleBefore, createdBefore time.Time) error
 
-	// Failure counts one failed sign-in for key, with the count forgotten after window, and
-	// returns how many there are now.
-	Failure(ctx context.Context, key string, now time.Time, window time.Duration) (int, error)
-	Failures(ctx context.Context, key string, now time.Time, window time.Duration) (count int, last time.Time, err error)
-	ClearFailures(ctx context.Context, key string) error
+	// Try counts one try at a password or a code under every key. It is asked before the try is
+	// checked, so that tries sent at the same moment cannot all pass on the same count. pause
+	// says how long a key waits after its nth try. While one of them has to, nothing is counted
+	// and until is when that ends. Otherwise until is zero, and n is the count of the key with
+	// the most tries, this one included. A day without a try forgets a key's count.
+	Try(ctx context.Context, now time.Time, pause func(n int) time.Duration, keys ...string) (n int, until time.Time, err error)
+	// ClearTries forgets the counts of the keys, after a right password or code.
+	ClearTries(ctx context.Context, keys ...string) error
+	// PruneTries forgets the counts of all keys without a try for a day.
+	PruneTries(ctx context.Context, now time.Time) error
+
+	// SignedInFrom returns the addresses that each user signed in or enrolled from, at since or
+	// later. It goes through the whole activity log since then.
+	SignedInFrom(ctx context.Context, since time.Time) (map[string][]string, error)
 
 	Audit(ctx context.Context, e AuditEntry) error
 	AuditLog(ctx context.Context, limit int) ([]AuditEntry, error)
@@ -130,7 +150,8 @@ type Accounts interface {
 type Actions interface {
 	AddAction(ctx context.Context, a action.Action) error
 	// TakeAction hands the oldest pending action of system to its agent and marks it
-	// delivered. It hands out nothing while an earlier one is still delivered and unanswered.
+	// delivered. One that is delivered already gets no answer any more: an agent that has
+	// something to do does not ask.
 	TakeAction(ctx context.Context, system string, now time.Time) (ActionRecord, bool, error)
 	// FinishAction stores the result of a delivered action of system.
 	FinishAction(ctx context.Context, id, system string, r action.Result, now time.Time) error
@@ -141,6 +162,10 @@ type Actions interface {
 	CountActionsSince(ctx context.Context, system string, since time.Time) (int, error)
 	// SettleActions marks what waited too long: expired, or delivered and never answered.
 	SettleActions(ctx context.Context, now time.Time) error
+	// SettleReboots decides the started reboots of system, now that it is known when the
+	// machine booted: done when that was later, failed when RebootTimeout went by without it.
+	// It returns the ones it changed, also next to an error.
+	SettleReboots(ctx context.Context, system string, booted, now time.Time) ([]ActionRecord, error)
 }
 
 // Interface checks.
@@ -257,15 +282,14 @@ func (s *SQLite) Enrolment(ctx context.Context, tokenHash string) (Enrolment, er
 
 func (s *SQLite) CompleteEnrolment(ctx context.Context, tokenHash, passwordHash string, totpStep int64, recoveryHashes []string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		// Not read first and then deleted: a transaction that began with reading cannot write any
+		// more once another connection has written.
 		var user, secret string
-		err := tx.QueryRowContext(ctx, `SELECT user, totp_secret FROM enrolments WHERE token_hash = ?`, tokenHash).Scan(&user, &secret)
+		err := tx.QueryRowContext(ctx, `DELETE FROM enrolments WHERE token_hash = ? RETURNING user, totp_secret`, tokenHash).Scan(&user, &secret)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrState // used in the meantime, or replaced by a newer link
 		}
 		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM enrolments WHERE token_hash = ?`, tokenHash); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, totp_secret = ?, totp_step = ? WHERE name = ?`,
@@ -364,49 +388,94 @@ func (s *SQLite) DeleteSessions(ctx context.Context, idleBefore, createdBefore t
 	return err
 }
 
-func (s *SQLite) Failure(ctx context.Context, key string, now time.Time, window time.Duration) (int, error) {
-	var n int
+// triesKept is how long after the last of them a key's tries are forgotten.
+const triesKept = 24 * time.Hour
+
+func (s *SQLite) Try(ctx context.Context, now time.Time, pause func(n int) time.Duration, keys ...string) (int, time.Time, error) {
+	var most int
+	var until time.Time
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		// A count whose first failure is older than the window starts again.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM login_failures WHERE key = ? AND first_at < ?`,
-			key, fixedTime(now.Add(-window))); err != nil {
-			return err
+		// The write comes first, whether there is something to forget or not: it takes the
+		// lock that keeps other tries out until this one is counted. It leaves other keys alone:
+		// somebody who guesses can make that a million.
+		for _, key := range keys {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM login_failures WHERE key = ? AND last_at < ?`,
+				key, fixedTime(now.Add(-triesKept))); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO login_failures (key, count, first_at, last_at) VALUES (?, 1, ?, ?)
-			 ON CONFLICT (key) DO UPDATE SET count = count + 1, last_at = excluded.last_at`,
-			key, fixedTime(now), fixedTime(now)); err != nil {
-			return err
+		for _, key := range keys {
+			var n int
+			var last string
+			err := tx.QueryRowContext(ctx, `SELECT count, last_at FROM login_failures WHERE key = ?`, key).Scan(&n, &last)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			at, err := parseTime(last)
+			if err != nil {
+				return err
+			}
+			most = max(most, n)
+			// A request that another one overtook is older than the last try. That alone is no
+			// reason to wait: without a pause every try counts.
+			wait := pause(n)
+			if end := at.Add(wait); wait > 0 && end.After(now) && end.After(until) {
+				until = end
+			}
 		}
-		return tx.QueryRowContext(ctx, `SELECT count FROM login_failures WHERE key = ?`, key).Scan(&n)
+		if !until.IsZero() {
+			return nil
+		}
+		most++
+		for _, key := range keys {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO login_failures (key, count, first_at, last_at) VALUES (?, 1, ?, ?)
+				 ON CONFLICT (key) DO UPDATE SET count = count + 1, last_at = excluded.last_at`,
+				key, fixedTime(now), fixedTime(now)); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
-	return n, err
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("counting a try: %w", err)
+	}
+	return most, until, nil
 }
 
-func (s *SQLite) Failures(ctx context.Context, key string, now time.Time, window time.Duration) (int, time.Time, error) {
-	var n int
-	var first, last string
-	err := s.db.QueryRowContext(ctx, `SELECT count, first_at, last_at FROM login_failures WHERE key = ?`, key).Scan(&n, &first, &last)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, time.Time{}, nil
+func (s *SQLite) ClearTries(ctx context.Context, keys ...string) error {
+	for _, key := range keys {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM login_failures WHERE key = ?`, key); err != nil {
+			return fmt.Errorf("forgetting the tries of %s: %w", key, err)
+		}
 	}
-	if err != nil {
-		return 0, time.Time{}, err
-	}
-	f, err := parseTime(first)
-	if err != nil {
-		return 0, time.Time{}, err
-	}
-	if f.Before(now.Add(-window)) {
-		return 0, time.Time{}, nil
-	}
-	l, err := parseTime(last)
-	return n, l, err
+	return nil
 }
 
-func (s *SQLite) ClearFailures(ctx context.Context, key string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM login_failures WHERE key = ?`, key)
+func (s *SQLite) PruneTries(ctx context.Context, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM login_failures WHERE last_at < ?`, fixedTime(now.Add(-triesKept)))
 	return err
+}
+
+func (s *SQLite) SignedInFrom(ctx context.Context, since time.Time) (map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT user, address FROM audit WHERE at >= ? AND event IN (?, ?)`,
+		fixedTime(since), EventSignIn, EventEnrolled)
+	if err != nil {
+		return nil, fmt.Errorf("reading who signed in from where: %w", err)
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var user, address string
+		if err := rows.Scan(&user, &address); err != nil {
+			return nil, err
+		}
+		out[user] = append(out[user], address)
+	}
+	return out, rows.Err()
 }
 
 func (s *SQLite) Audit(ctx context.Context, e AuditEntry) error {
@@ -488,12 +557,9 @@ func (s *SQLite) TakeAction(ctx context.Context, system string, now time.Time) (
 		if err := settle(ctx, tx, now); err != nil {
 			return err
 		}
-		var busy int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM actions WHERE system = ? AND state = ?`, system, ActionDelivered).Scan(&busy); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE actions SET state = ? WHERE system = ? AND state = ?`,
+			ActionNoAnswer, system, ActionDelivered); err != nil {
 			return err
-		}
-		if busy > 0 {
-			return nil
 		}
 		r, err := scanAction(tx.QueryRowContext(ctx,
 			`SELECT `+actionColumns+` FROM actions WHERE system = ? AND state = ? ORDER BY issued_at, id LIMIT 1`, system, ActionPending))
@@ -572,6 +638,10 @@ func (s *SQLite) RecentActions(ctx context.Context, system string, limit int) ([
 	}
 	q += ` ORDER BY issued_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
+	return s.queryActions(ctx, q, args...)
+}
+
+func (s *SQLite) queryActions(ctx context.Context, q string, args ...any) ([]ActionRecord, error) {
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("reading the actions: %w", err)
@@ -606,6 +676,51 @@ func settle(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	_, err := tx.ExecContext(ctx, `UPDATE actions SET state = ? WHERE state = ? AND delivered_at < ?`,
 		ActionNoAnswer, ActionDelivered, fixedTime(now.Add(-ActionAnswerTimeout)))
 	return err
+}
+
+func (s *SQLite) SettleReboots(ctx context.Context, system string, booted, now time.Time) ([]ActionRecord, error) {
+	started, err := s.queryActions(ctx,
+		`SELECT `+actionColumns+` FROM actions WHERE system = ? AND kind = ? AND state = ? ORDER BY issued_at, id`,
+		system, string(action.Reboot), ActionStarted)
+	if err != nil {
+		return nil, err
+	}
+	up := "up since " + booted.In(now.Location()).Format("2006-01-02 15:04 MST")
+	var out []ActionRecord
+	for _, r := range started {
+		// By the machine's own clock, like the boot time, unless that clock was fast: the reboot
+		// may have set it right.
+		since := r.Result.Finished
+		if since.IsZero() || since.After(r.DeliveredAt) {
+			since = r.DeliveredAt
+		}
+		switch {
+		case booted.After(since.Add(-2 * time.Second)): // up to that much is cut off from a boot time
+			r.State, r.Result.Status, r.Result.Message = ActionDone, action.StatusDone, up
+		case now.Sub(since) >= RebootTimeout:
+			r.State, r.Result.Status = ActionFailed, action.StatusFailed
+			r.Result.Message = fmt.Sprintf("not rebooted %d hours after it started: %s", RebootTimeout/time.Hour, up)
+		default:
+			continue
+		}
+		r.FinishedAt = now
+		body, err := json.Marshal(r.Result)
+		if err != nil {
+			return out, err
+		}
+		// No transaction: one that began with reading cannot write any more once another
+		// connection has written. The state in the condition settles it once when two reports
+		// come in together.
+		res, err := s.db.ExecContext(ctx, `UPDATE actions SET state = ?, finished_at = ?, result = ? WHERE id = ? AND state = ?`,
+			r.State, fixedTime(now), string(body), r.ID, ActionStarted)
+		if err != nil {
+			return out, fmt.Errorf("settling the reboot %s: %w", r.ID, err)
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 // tx runs f in a transaction, and commits it when f returns nil.

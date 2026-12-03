@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -217,7 +218,7 @@ func TestLoginAndSessions(t *testing.T) {
 	}
 	h.handClock.add(30 * time.Second)
 	status, _, page = h.post(other, "/login", url.Values{"user": {"alice"}, "password": {"a long enough password"}, "code": {h.code(secret)}})
-	if status != http.StatusTooManyRequests || !strings.Contains(page, "Try again after") {
+	if status != http.StatusTooManyRequests || !strings.Contains(page, "Try again in 1 minute.") {
 		t.Errorf("after five failures: %d", status)
 	}
 	// A minute later it works, with a fresh code.
@@ -328,7 +329,7 @@ func TestActionsEndToEnd(t *testing.T) {
 	if err != nil || a.Kind != action.RestartUnit || a.Target != "caddy.service" || a.System != "pi" || a.RequestedBy != "alice" {
 		t.Fatalf("the signed action: %+v, %v", a, err)
 	}
-	// Nothing more while it runs, and the shared token is told nothing at all.
+	// Nothing more is waiting, and the shared token is told nothing at all.
 	if status, _ := h.agent(http.MethodGet, "/api/v1/actions", ""); status != http.StatusNoContent {
 		t.Errorf("a second take: %d", status)
 	}
@@ -446,5 +447,108 @@ func TestLoginFromAnotherSite(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusForbidden {
 		t.Errorf("a sign-in posted from another site: %d", res.StatusCode)
+	}
+}
+
+// Wrong sign-ins sent all at once are held to the same five as those sent one after the other.
+func TestParallelSignIns(t *testing.T) {
+	h := newHub(t)
+	h.enrol("alice", "a long enough password")
+
+	var checked, held atomic.Int32
+	var all sync.WaitGroup
+	for range 30 {
+		all.Go(func() {
+			h.handClock.add(time.Millisecond) // no two requests come at the same time
+			status, _, _ := h.post(h.browser(), "/login", url.Values{"user": {"alice"}, "password": {"wrong password here"}, "code": {"123456"}})
+			switch status {
+			case http.StatusUnauthorized:
+				checked.Add(1)
+			case http.StatusTooManyRequests:
+				held.Add(1)
+			default:
+				t.Errorf("a wrong sign-in: %d", status)
+			}
+		})
+	}
+	all.Wait()
+	if checked.Load() != 5 || held.Load() != 25 {
+		t.Errorf("%d passwords were checked and %d held back, want 5 and 25", checked.Load(), held.Load())
+	}
+}
+
+// Whoever has somebody's session, and not their phone, gets five tries at a code. Then the
+// session is over.
+func TestWrongCodesEndTheSession(t *testing.T) {
+	h := newHub(t)
+	h.agent(http.MethodPost, "/api/v1/report", reportWithActions(action.KeyString(h.public)))
+	b, secret := h.enrol("alice", "a long enough password")
+	h.handClock.add(11 * time.Minute)
+	_, _, page := h.get(b, "/systems/pi/actions/new?kind=reboot")
+	csrf := csrfOf(t, page)
+	reboot := func(code string) (int, string) {
+		status, _, page := h.post(b, "/systems/pi/actions", url.Values{"csrf": {csrf}, "kind": {"reboot"}, "code": {code}})
+		return status, page
+	}
+
+	// A right one in between forgets the wrong ones before it.
+	for range 4 {
+		if status, page := reboot("000000"); status != http.StatusUnauthorized || !strings.Contains(page, `name="code"`) {
+			t.Fatalf("a wrong code: %d", status)
+		}
+	}
+	if status, _ := reboot(h.code(secret)); status != http.StatusSeeOther {
+		t.Fatalf("the right code after four wrong ones: %d", status)
+	}
+
+	h.handClock.add(11 * time.Minute)
+	for range 4 {
+		if status, page := reboot("000000"); status != http.StatusUnauthorized || !strings.Contains(page, `name="code"`) {
+			t.Fatalf("a wrong code: %d", status)
+		}
+	}
+	if status, page := reboot("000000"); status != http.StatusUnauthorized || !strings.Contains(page, "Signed out") {
+		t.Errorf("the fifth wrong code: %d\n%s", status, page)
+	}
+	if status, loc, _ := h.get(b, "/systems/pi"); status != http.StatusSeeOther || loc != "../login" {
+		t.Errorf("the session after five wrong codes: %d to %q", status, loc)
+	}
+	if status, _ := reboot(h.code(secret)); status == http.StatusSeeOther {
+		t.Error("the right code still works after five wrong ones")
+	}
+}
+
+// The same when the codes come all at once: of a burst only five are checked.
+func TestParallelCodes(t *testing.T) {
+	h := newHub(t)
+	h.agent(http.MethodPost, "/api/v1/report", reportWithActions(action.KeyString(h.public)))
+	b, _ := h.enrol("alice", "a long enough password")
+	h.handClock.add(11 * time.Minute)
+	_, _, page := h.get(b, "/systems/pi/actions/new?kind=reboot")
+	csrf := csrfOf(t, page)
+
+	var asked atomic.Int32 // answers that let somebody try again
+	var all sync.WaitGroup
+	for range 40 {
+		all.Go(func() {
+			h.handClock.add(time.Millisecond) // no two requests come at the same time
+			if _, _, page := h.post(b, "/systems/pi/actions", url.Values{"csrf": {csrf}, "kind": {"reboot"}, "code": {"000000"}}); strings.Contains(page, `name="code"`) {
+				asked.Add(1)
+			}
+		})
+	}
+	all.Wait()
+	if n := asked.Load(); n != 4 {
+		t.Errorf("%d wrong codes were answered with another try, want 4", n)
+	}
+	log, _ := h.st.AuditLog(context.Background(), 100)
+	refused := 0
+	for _, e := range log {
+		if e.Event == "code refused" {
+			refused++
+		}
+	}
+	if refused != 5 {
+		t.Errorf("%d codes were checked, want 5", refused)
 	}
 }

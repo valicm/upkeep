@@ -70,7 +70,7 @@ func TestLoginPagesAreWellFormed(t *testing.T) {
 		want   []string
 	}{
 		{"/login", nil, []string{`name="password"`, `name="code"`}},
-		{"/enrol/" + token, nil, []string{"<svg", `autocomplete="new-password"`}},
+		{"/enrol/" + token, nil, []string{"<svg", `autocomplete="new-password"`, `href="otpauth://totp/upkeep:bob?`, "as <strong>bob</strong>"}},
 		{"/systems/web1", cookie, []string{`id="actions"`, "caddy.service", "does not trust this hub", "Sign out"}},
 		{"/systems/web1/actions/new?kind=reboot", cookie, []string{`name="code"`, `value="form-token"`}},
 		{"/systems/web1/actions/new?kind=restart-unit&target=caddy.service", cookie, []string{"systemctl restart caddy.service"}},
@@ -88,6 +88,9 @@ func TestLoginPagesAreWellFormed(t *testing.T) {
 			if !strings.Contains(body, w) {
 				t.Errorf("%s lacks %s", c.target, w)
 			}
+		}
+		if c.cookie == nil && strings.Contains(body, "Sign out") {
+			t.Errorf("%s: nobody is signed in, and it offers to sign out", c.target)
 		}
 		if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self'") {
 			t.Errorf("%s: policy %q", c.target, csp)
@@ -135,16 +138,18 @@ func TestQRCode(t *testing.T) {
 	parsePage(t, svg)
 }
 
-// A form is judged as browsers send it: the dashboard's own form arrives with "Origin: null"
-// (its Referrer-Policy is no-referrer) and, behind a proxy, maybe with another Host, and must
-// pass; another site's must not.
+// A form is judged as browsers send it: the dashboard's own form may arrive with another Host
+// behind a proxy, and over plain http without Sec-Fetch-Site, and must pass; another site's must
+// not.
 func TestSameOrigin(t *testing.T) {
 	for _, c := range []struct {
 		name, host, origin, fetchSite string
 		want                          bool
 	}{
-		{"own form, no-referrer", "upkeep.example.net", "null", "same-origin", true},
+		{"own form", "upkeep.example.net", "https://upkeep.example.net", "same-origin", true},
+		{"own form from a browser that hides its origin", "upkeep.example.net", "null", "same-origin", true},
 		{"own form behind a proxy that rewrites Host", "10.0.0.5:8484", "https://upkeep.example.net", "same-origin", true},
+		{"own form over plain http", "upkeep.example.net:8484", "http://upkeep.example.net:8484", "", true},
 		{"typed or bookmarked", "upkeep.example.net", "", "none", true},
 		{"not a browser", "upkeep.example.net", "", "", true},
 		{"older browser, same host", "upkeep.example.net", "https://upkeep.example.net", "", true},

@@ -6,6 +6,8 @@
 <dd>{{.OS}}{{if .Kind}} <span class="mu">{{.Kind}}</span>{{end}}</dd>{{end}}
 {{if or .Kernel .Arch}}<dt>Kernel</dt>
 <dd><span class="mono">{{.Kernel}}</span>{{if .Arch}} <span class="mu">{{.Arch}}</span>{{end}}</dd>{{end}}
+{{if not .Booted.Zero}}<dt>Up since</dt>
+<dd>{{template "time" .Booted}} <span class="mu">{{.Booted.Exact}}</span></dd>{{end}}
 <dt>Reports through</dt>
 <dd>{{if eq .Source "agent"}}an installed agent that pushes its report{{else if eq .Source "connector"}}a connector: the server asks the system's API{{else}}{{.Source}}{{end}}{{if .AgentVersion}} <span class="mu">upkeep</span> <span class="mono">{{.AgentVersion}}</span>{{end}}</dd>
 <dt>Last report</dt>

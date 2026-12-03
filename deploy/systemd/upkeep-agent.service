@@ -14,11 +14,13 @@ Type=exec
 User=upkeep
 Group=upkeep
 ExecStart=/usr/local/bin/upkeep agent -config /etc/upkeep/agent.toml
-Restart=on-failure
+# Not on-failure: when the journal is stopped and started, the agent dies of SIGPIPE, and systemd
+# takes that for a clean end.
+Restart=always
 RestartSec=30
 
 # /var/lib/upkeep-agent, owned by the agent: where it remembers the last backup it saw
-# succeed. The agent finds it through $STATE_DIRECTORY.
+# succeed and the actions it was given. The agent finds it through $STATE_DIRECTORY.
 StateDirectory=upkeep-agent
 StateDirectoryMode=0750
 

@@ -90,10 +90,11 @@ func container(now time.Time, name, image, pulled, autoUpdate string, startedHou
 // come from "apt list --upgradable" in a debian:trixie-20250811-slim container on 2026-11-19.
 func systems(now time.Time) []model.SystemState {
 	ago := func(h float64) time.Time { return now.Add(-hours(h)) }
-	debian := func(name, arch, kernel, agent string) report.System {
+	debian := func(name, arch, kernel, agent string, daysUp float64) report.System {
 		return report.System{
 			Name: name, Kind: "linux", OS: "Debian GNU/Linux 13 (trixie)", OSVersion: "13.7",
 			Kernel: kernel, Arch: arch, Source: "agent", AgentVersion: agent,
+			Booted: ago(daysUp * 24).UTC().Truncate(time.Second),
 		}
 	}
 	state := func(r report.Report, receivedHoursAgo float64) model.SystemState {
@@ -105,7 +106,7 @@ func systems(now time.Time) []model.SystemState {
 	// server: security updates, a reboot that waits, containers with a newer patch, minor and
 	// major, one failed backup and one that is fine.
 	server := state(report.Report{
-		System: debian("server", "amd64", "6.12.107+deb13-amd64", agentAMD64),
+		System: debian("server", "amd64", "6.12.107+deb13-amd64", agentAMD64, 63),
 		Packages: &report.Packages{
 			Manager: "apt", Pending: 12, Security: 3,
 			Items: []report.PackageUpdate{
@@ -153,7 +154,7 @@ func systems(now time.Time) []model.SystemState {
 	// ops01: plain updates only, a tag that was rebuilt and pulls itself, one that was rebuilt
 	// and does not, an image nobody has checked yet, and a backup that is late.
 	ops01 := state(report.Report{
-		System: debian("ops01", "arm64", "6.12.117+deb13-arm64", agentARM64),
+		System: debian("ops01", "arm64", "6.12.117+deb13-arm64", agentARM64, 16),
 		Packages: &report.Packages{
 			Manager: "apt", Pending: 4,
 			Items: []report.PackageUpdate{
@@ -181,7 +182,7 @@ func systems(now time.Time) []model.SystemState {
 
 	// dns02: went silent three days ago, and its backup never ran.
 	dns02 := state(report.Report{
-		System:   debian("dns02", "arm64", "6.12.117+deb13-arm64", agentARM64),
+		System:   debian("dns02", "arm64", "6.12.117+deb13-arm64", agentARM64, 31),
 		Packages: &report.Packages{Manager: "apt", ListsUpdated: ago(80)},
 		Containers: []report.Container{
 			container(now, "adguard", imgAdguard, "adguardhome before the rebuild", "registry", 30*24),
@@ -195,7 +196,7 @@ func systems(now time.Time) []model.SystemState {
 	// storage: a collector that could not do its job, a registry that would not answer, and a
 	// backup that is running right now.
 	storage := state(report.Report{
-		System: debian("storage", "arm64", "6.12.117+deb13-arm64", agentARM64),
+		System: debian("storage", "arm64", "6.12.117+deb13-arm64", agentARM64, 41),
 		Packages: &report.Packages{
 			Manager: "apt", Pending: 3, Security: 1,
 			Items: []report.PackageUpdate{

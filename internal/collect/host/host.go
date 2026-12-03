@@ -1,6 +1,6 @@
 // Package host says what machine the agent runs on: the operating system and its version, the
-// running kernel and the architecture. It reads files only, plus "uname -r" where the kernel
-// does not publish its release as a file.
+// running kernel, the architecture and, on Linux, when it started. It reads files only, plus
+// "uname -r" where the kernel does not publish its release as a file.
 package host
 
 import (
@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,9 @@ func (c *collector) Collect(ctx context.Context, r *report.Report) error {
 	}
 	s.OSVersion = osVersion(rel, firstLine(filepath.Join(c.root, "/etc/debian_version")))
 	s.Kernel = Kernel(ctx, c.root, c.goos, c.uname)
+	if c.goos == "linux" {
+		s.Booted = booted(c.root)
+	}
 	return nil
 }
 
@@ -137,6 +141,50 @@ func Kernel(ctx context.Context, root, goos string, uname func(context.Context) 
 		return ""
 	}
 	return strings.TrimSpace(v)
+}
+
+// booted returns when the machine started, or the zero time when nothing tells. /proc/stat has
+// the kernel's start, and an LXC container shares the kernel with its host. Process 1 is what
+// started with the container; on a machine of its own it starts with the kernel.
+func booted(root string) time.Time {
+	b, err := os.ReadFile(filepath.Join(root, "/proc/stat"))
+	if err != nil {
+		return time.Time{}
+	}
+	var kernel int64
+	for line := range strings.Lines(string(b)) {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			kernel, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		}
+	}
+	// A start in the future is rubbish, and it would confirm every reboot.
+	now := time.Now().Unix()
+	if kernel <= 0 || kernel > now {
+		return time.Time{}
+	}
+	start := kernel + firstProcess(root)
+	if start > now {
+		start = kernel
+	}
+	return time.Unix(start, 0).UTC()
+}
+
+// firstProcess returns the start of process 1 in seconds after the kernel's, or 0 when nothing
+// tells.
+func firstProcess(root string) int64 {
+	b, err := os.ReadFile(filepath.Join(root, "/proc/1/stat"))
+	if err != nil {
+		return 0
+	}
+	// The second field is the command's name in parentheses. The name may hold spaces and
+	// parentheses of its own, so the fields are counted from the last one.
+	i := bytes.LastIndexByte(b, ')')
+	f := strings.Fields(string(b[i+1:]))
+	if i < 0 || len(f) < 20 {
+		return 0
+	}
+	ticks, _ := strconv.ParseInt(f[19], 10, 64) // field 22, in hundredths of a second
+	return max(ticks, 0) / 100
 }
 
 // Uname runs "uname -r".

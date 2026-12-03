@@ -41,6 +41,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/valicm/upkeep/internal/model"
@@ -110,7 +111,7 @@ func Handler(opts Options) http.Handler {
 	if opts.Login.SessionMax == 0 {
 		opts.Login.SessionMax = 7 * 24 * time.Hour
 	}
-	d := &dashboard{opts: opts, pages: parsePages(), hashing: make(chan struct{}, 2)}
+	d := &dashboard{opts: opts, pages: parsePages(), hashing: make(chan struct{}, 2), hashingAtHome: make(chan struct{}, 1)}
 	d.static, d.asset = loadStatic()
 
 	mux := http.NewServeMux()
@@ -145,6 +146,12 @@ type dashboard struct {
 	static  map[string]asset
 	asset   string        // changes whenever a static file does
 	hashing chan struct{} // how many password hashes may run at once
+	codes   sync.Mutex    // one code at a time is checked on the confirm page
+
+	hashingAtHome chan struct{} // one more, for users where they signed in before
+	homesLock     sync.Mutex
+	homes         map[string][]string // the addresses each of them signed in from
+	homesRead     time.Time           // zero when there may be a new one
 }
 
 // secure sets the headers every response carries.
@@ -154,8 +161,9 @@ func secure(next http.Handler, policy string) http.Handler {
 		h.Set("Content-Security-Policy", policy)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
-		// Release notes are on other hosts: they need not learn this dashboard's address.
-		h.Set("Referrer-Policy", "no-referrer")
+		// Release notes are on other hosts: they need not learn this dashboard's address. Not
+		// no-referrer: browsers would send "Origin: null" with the dashboard's own forms too.
+		h.Set("Referrer-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
 }

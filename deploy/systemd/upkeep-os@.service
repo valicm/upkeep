@@ -13,11 +13,22 @@ Description=upkeep: install %i updates, asked for from the dashboard
 Wants=network-online.target
 After=network-online.target
 # Not Conflicts= with the machine's own nightly run: that would stop it, maybe in the middle
-# of dpkg. apt waits for the package lock instead (os-update gives it ten minutes).
+# of dpkg. os-update waits up to ten minutes for the locks it holds instead.
+
+# needrestart, which apt runs, would restart this unit in the middle of its work.
+RefuseManualStop=yes
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/upkeep os-update %i
 LogsDirectory=upkeep
 LogsDirectoryMode=0755
-TimeoutStartSec=1h
+# A shutdown waits up to 15 minutes for the package manager, as it does for the machine's own
+# nightly run: SIGCONT is a signal that changes nothing. And what a package's script left running
+# is not killed when the update is done.
+KillMode=process
+KillSignal=SIGCONT
+TimeoutStopSec=15min
+# Far more than an update should take. After it systemd ends upkeep, and not the package manager.
+# The agent waits for 85 minutes and then says that the update is still running.
+TimeoutStartSec=3h
