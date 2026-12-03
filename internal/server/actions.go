@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/valicm/upkeep/internal/action"
 	"github.com/valicm/upkeep/internal/store"
@@ -92,6 +93,12 @@ func (a *api) actionResult(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "the body is not a result: "+err.Error())
 		return
 	}
+	switch res.Status {
+	case action.StatusDone, action.StatusFailed, action.StatusRefused, action.StatusStarted:
+	default:
+		refuse(w, http.StatusBadRequest, "the body is not a result: unknown status "+res.Status)
+		return
+	}
 	res.Output = action.Tail([]byte(res.Output))
 	if len(res.Message) > 500 {
 		res.Message = res.Message[:500]
@@ -105,7 +112,8 @@ func (a *api) actionResult(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		a.log.Error("action result not stored", "id", id, "error", err)
-		refuse(w, http.StatusBadRequest, "the result could not be stored: "+err.Error())
+		// Not a 4xx: the agent would throw the result away. This way it sends it again.
+		refuse(w, http.StatusInternalServerError, "the result could not be stored")
 		return
 	}
 	a.log.Info("action finished", "system", system, "id", id, "status", res.Status, "message", res.Message)
@@ -125,4 +133,20 @@ func (a *api) actionResult(w http.ResponseWriter, r *http.Request) {
 			Event: "action " + res.Status, Detail: detail})
 	}
 	respond(w, http.StatusOK, map[string]string{"status": "stored"})
+}
+
+// settleReboots decides the reboots the system was asked for, now that its report says when it
+// booted. The report is stored already, so an error is only logged: the next one tries again.
+func (a *api) settleReboots(ctx context.Context, r *http.Request, system string, booted time.Time) {
+	settled, err := a.actions.SettleReboots(ctx, system, booted, a.now())
+	if err != nil {
+		a.log.Error("reboots not settled", "system", system, "error", err)
+	}
+	for _, rec := range settled {
+		a.log.Info("action finished", "system", system, "id", rec.ID, "status", rec.Result.Status, "message", rec.Result.Message)
+		if a.accounts != nil {
+			a.accounts.Audit(ctx, store.AuditEntry{At: a.now(), User: "agent of " + system, Address: r.RemoteAddr,
+				Event: "action " + rec.Result.Status, Detail: system + ": " + string(rec.Kind) + " (" + rec.Result.Message + ")"})
+		}
+	}
 }

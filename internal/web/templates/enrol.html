@@ -1,7 +1,7 @@
 {{define "content"}}
 <section class="narrow">
 <h1>Set up your sign-in</h1>
-<p>You sign in to this dashboard as <strong>{{.User}}</strong>, with a password and a code from an authenticator app.</p>
+<p>You sign in to this dashboard as <strong>{{.Name}}</strong>, with a password and a code from an authenticator app.</p>
 {{if .Error}}<p class="alert"><span class="m m-crit">{{.Error}}</span></p>{{end}}
 <h2>1. Add this account to your authenticator app</h2>
 <div class="qrbox">{{.QR}}</div>
@@ -9,7 +9,7 @@
 <p class="sm"><a href="{{.URI}}">Open it in an authenticator app on this device</a></p>
 <h2>2. Choose a password and confirm the code</h2>
 <form class="form" method="post" action="">
-<input type="text" name="user" value="{{.User}}" autocomplete="username" hidden="hidden" readonly="readonly" />
+<input type="text" name="user" value="{{.Name}}" autocomplete="username" hidden="hidden" readonly="readonly" />
 <label for="password">Password, at least 12 characters</label>
 <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required="required" />
 <label for="password2">The same password again</label>

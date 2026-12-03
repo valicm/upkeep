@@ -195,6 +195,10 @@ func (a *api) report(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.log.Info("report stored", "system", name, "from", r.RemoteAddr)
+	// An agent before 0.5.2 does not say when its machine booted: its reboots stay started.
+	if a.actions != nil && !rep.System.Booted.IsZero() {
+		a.settleReboots(ctx, r, name, rep.System.Booted)
+	}
 	respond(w, http.StatusOK, map[string]string{"status": "stored", "system": name})
 }
 

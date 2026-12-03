@@ -7,7 +7,7 @@ fails shows on the dashboard as a problem of that system, it does not hide.
 
 | Collector | What it reports | What it reads or runs | What it needs |
 |---|---|---|---|
-| host | operating system, version, kernel, architecture | `/etc/os-release`, `/etc/debian_version`, `/proc/sys/kernel/osrelease` (`uname -r` on FreeBSD) | nothing |
+| host | operating system, version, kernel, architecture, and on Linux when the machine started (in a container, when the container did) | `/etc/os-release`, `/etc/debian_version`, `/proc/sys/kernel/osrelease` (`uname -r` on FreeBSD), `/proc/stat`, `/proc/1/stat` | nothing |
 | network | the addresses of its interfaces (not of container bridges), the one it reaches the server from, the ports an SSH server listens on and its public host keys | the interfaces (netlink), `/etc/ssh/sshd_config` and what it includes, the `.pub` file of each `HostKey` (else `/etc/ssh/ssh_host_*_key.pub`), `/proc/net/tcp` and `tcp6` | `AF_NETLINK` allowed to the unit |
 | packages (apt) | pending upgrades, which are security updates, held and kept-back packages, reboot flag, age of the lists | `apt-get -s dist-upgrade` (a simulation, no lock), `/var/lib/apt/lists`, `/run/reboot-required` | any user; the machine's own `apt-daily.timer` to refresh the lists |
 | packages (dnf) | the same, security through `--security` | `dnf check-upgrade` from root's cache only, `rpm -qa` | any user; `dnf-makecache.timer`; a writable temporary directory |

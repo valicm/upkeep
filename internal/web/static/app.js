@@ -149,6 +149,11 @@
         if (!res.ok) {
           throw new Error("status " + res.status);
         }
+        if (res.redirected) {
+          // To the sign-in, as the session has ended. Its form works on its own page only.
+          window.location.href = res.url;
+          return "";
+        }
         return res.text();
       })
       .then(function (html) {
@@ -193,6 +198,16 @@
         }
       });
   }
+
+  // A double click must not send a form twice: the code in it works once.
+  var sent = -Infinity;
+  document.addEventListener("submit", function (e) {
+    if (e.timeStamp - sent < 1000) {
+      e.preventDefault();
+    } else {
+      sent = e.timeStamp;
+    }
+  });
 
   localTimes(document);
   // Only a page that shows state is kept fresh: an error page would only repeat its error.

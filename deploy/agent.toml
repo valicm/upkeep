@@ -141,7 +141,7 @@ token_file = "/etc/upkeep/token"
 # Write the rule again after changing this table.
 #[actions]
 #keys = ["ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # the hub's public key; "upkeep server keygen" prints it
-#units = ["caddy.service"]       # .service units the hub may restart
+#units = ["caddy.service"]       # .service units the hub may restart; the agent's own would be shown as failed
 #containers = ["wg-easy"]        # containers the hub may restart; one run by a systemd unit is restarted through it
 #recreate = ["gitea"]            # containers the hub may pull again and recreate: Docker Compose ones, or Podman ones run by a unit
 #os = "security"                 # "off" (the default), "security", or "all" for every pending package

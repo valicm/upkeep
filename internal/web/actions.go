@@ -69,9 +69,9 @@ type actionsView struct {
 
 func actionTone(state string) string {
 	switch state {
-	case store.ActionDone, store.ActionStarted:
+	case store.ActionDone:
 		return "ok"
-	case store.ActionPending, store.ActionDelivered, store.ActionCancelled:
+	case store.ActionPending, store.ActionDelivered, store.ActionStarted, store.ActionCancelled:
 		return "info"
 	case store.ActionExpired, store.ActionRefused, store.ActionNoAnswer:
 		return "warn"
@@ -157,7 +157,7 @@ func what(k action.Kind, target string) string {
 	case action.OSUpgrade:
 		return "Install every pending package, without prompts, keeping the configuration files that were changed."
 	case action.Reboot:
-		return "Reboot the machine, a minute after the agent reports that it started. Through the machine's own reboot unit when it names one."
+		return "Reboot the machine, at least a minute after the agent reports that it started. Through the machine's own reboot unit when it names one."
 	}
 	return string(k)
 }
@@ -239,7 +239,9 @@ func (d *dashboard) requestAction(w http.ResponseWriter, r *http.Request) {
 	}
 	v := viewerOf(r)
 	now := d.opts.Now()
-	ctx, cancel := context.WithTimeout(r.Context(), storeTimeout)
+	// A double click makes the browser give up the first request. What that one began with a
+	// right code has to be finished all the same.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), storeTimeout)
 	defer cancel()
 	again := func(status int, why string) {
 		pg := d.confirmFor(r, name, kind, target)
@@ -248,14 +250,25 @@ func (d *dashboard) requestAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if kind.Weighty() && !v.recently {
-		u, err := d.opts.Login.Accounts.User(ctx, v.Name)
-		if err != nil || !d.acceptCode(ctx, u, r.PostFormValue("code"), now) {
+		n, ok, err := d.codeAgain(ctx, v, r.PostFormValue("code"), now)
+		if err != nil {
+			slog.Error("web: check a code", "err", err)
+			again(http.StatusInternalServerError, "The code could not be checked. The server's log says why.")
+			return
+		}
+		if !ok && n < maxWrong {
 			d.audit(r, v.Name, "code refused", fmt.Sprintf("%s: %s", name, kind))
 			again(http.StatusUnauthorized, "The code is not right, or was used already. Wait for the next one.")
 			return
 		}
-		if err := d.opts.Login.Accounts.SetSessionCode(ctx, v.session, now); err != nil {
-			slog.Error("web: store when a code was entered", "err", err)
+		if !ok {
+			// Codes that were on their way with the last one end here too, without a line each.
+			if n == maxWrong {
+				d.audit(r, v.Name, "code refused", fmt.Sprintf("%s: %s (wrong %d times, signed out)", name, kind, n))
+			}
+			d.endSession(w, r, v)
+			d.signedOut(w, r)
+			return
 		}
 	}
 

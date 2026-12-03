@@ -80,6 +80,10 @@ type System struct {
 	Source       string `json:"source"`                  // "agent" or "connector"
 	AgentVersion string `json:"agent_version,omitempty"` // version of the upkeep binary that built this
 
+	// Booted is when the machine started, by its own clock. A container started with its first
+	// process, whatever its host did. Empty when the source cannot tell.
+	Booted time.Time `json:"booted,omitzero"`
+
 	Network *Network `json:"network,omitempty"` // how the system is reached; agents only
 }
 

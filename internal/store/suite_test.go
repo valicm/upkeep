@@ -27,6 +27,7 @@ func fullReport(name string) *report.Report {
 		System: report.System{
 			Name: name, Kind: "linux", OS: "Debian GNU/Linux 13 (trixie)", OSVersion: "13.7",
 			Kernel: "6.12.117+deb13-amd64", Arch: "amd64", Source: "agent", AgentVersion: "0.1.0 linux/amd64",
+			Booted: time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC),
 		},
 		Sent: time.Date(2026, 11, 19, 7, 30, 14, 0, time.FixedZone("CET", 3600)),
 		Packages: &report.Packages{

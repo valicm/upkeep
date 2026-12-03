@@ -12,8 +12,9 @@
 - **Access to a container runtime's socket is root.** The agent only reads from it, apart from
   the container actions `[actions]` allows, but the socket cannot tell. Decide per machine.
 - **The hub's action key is what the agents trust.** Whoever has it can ask every agent for
-  what it allows. Keep it as you keep the hub itself, and give agents a new key in `keys` before
-  retiring the old one.
+  what it allows, and so can whoever can write to the hub's database: the hub signs the actions
+  that wait there. Keep both as you keep the hub itself, and give agents a new key in `keys`
+  before retiring the old one.
 - **The server only knows systems that reported once.** An agent that was never set up right
   is not on the dashboard at all; check for `report sent` in its log after installing.
 - **An OPNsense API key can do more than read.** OPNsense has one privilege for the whole

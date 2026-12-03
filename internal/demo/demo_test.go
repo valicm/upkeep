@@ -281,6 +281,11 @@ func TestFillIsCoherent(t *testing.T) {
 		if r.Sent.IsZero() || r.Sent.After(st.ReceivedAt) || st.ReceivedAt.After(now) {
 			t.Errorf("%s: sent %v, received %v, now %v are out of order", name, r.Sent, st.ReceivedAt, now)
 		}
+		// An agent knows when its machine started, and a connector does not.
+		booted := r.System.Booted
+		if booted.IsZero() != (r.System.Source == "connector") || booted.After(r.Sent) {
+			t.Errorf("%s: booted %v, sent %v by its %s", name, booted, r.Sent, r.System.Source)
+		}
 		if p := r.Packages; p != nil {
 			security := 0
 			for _, it := range p.Items {
@@ -311,7 +316,7 @@ func TestFillIsCoherent(t *testing.T) {
 			if !strings.HasPrefix(c.Digest, "sha256:") || len(c.Digest) != len("sha256:")+64 || len(c.ImageID) != 64 {
 				t.Errorf("%s/%s: digest %q or image id %q is not well-formed", name, c.Name, c.Digest, c.ImageID)
 			}
-			if c.State != "running" || c.Runtime != "podman" || c.StartedAt.IsZero() || c.StartedAt.After(st.ReceivedAt) {
+			if c.State != "running" || c.Runtime != "podman" || c.StartedAt.Before(booted) || c.StartedAt.After(st.ReceivedAt) {
 				t.Errorf("%s/%s: state %q, runtime %q, started %v", name, c.Name, c.State, c.Runtime, c.StartedAt)
 			}
 		}
@@ -327,6 +332,16 @@ func TestFillIsCoherent(t *testing.T) {
 			if sw.Name == "" || sw.Kind == "" || sw.Installed == "" || sw.UpdateAvailable != (sw.Latest != sw.Installed) {
 				t.Errorf("%s: software %+v contradicts itself", name, sw)
 			}
+		}
+	}
+
+	// A new kernel waits on the machine that has been up the longest.
+	for _, st := range l.states {
+		if p := st.Report.Packages; p != nil && p.RebootRequired && l.anySystem(func(other model.SystemState) bool {
+			b := other.Report.System.Booted
+			return !b.IsZero() && b.Before(st.Report.System.Booted)
+		}) {
+			t.Errorf("%s waits for a reboot, and another system has been up for longer", st.Report.System.Name)
 		}
 	}
 

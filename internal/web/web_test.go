@@ -214,7 +214,7 @@ func checkSecurityHeaders(t *testing.T, h http.Header) {
 	if got := h.Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Errorf("X-Content-Type-Options = %q", got)
 	}
-	if got := h.Get("Referrer-Policy"); got != "no-referrer" {
+	if got := h.Get("Referrer-Policy"); got != "same-origin" {
 		t.Errorf("Referrer-Policy = %q", got)
 	}
 }
@@ -327,6 +327,7 @@ func TestPages(t *testing.T) {
 				"server broken",
 				"System Debian GNU/Linux 13 (trixie) 13.7 linux",
 				"Kernel 6.12.107+deb13-amd64 amd64",
+				"Up since 2 mo ago 2026-09-17 10:00:00 UTC",
 				"Reports through an installed agent that pushes its report upkeep 0.1.0 linux/amd64",
 				"Last report 4 min ago received 2026-11-19 09:56:00 UTC, built 2026-11-19 09:55:58 UTC",
 				"Needs attention 9",
@@ -363,7 +364,7 @@ func TestPages(t *testing.T) {
 				"OPNsense firmware 26.10 26.10.1 update",
 				"This system reports no backup.",
 			},
-			absent: []string{"OS packages", "Containers"},
+			absent: []string{"OS packages", "Containers", "Up since"},
 		},
 		{
 			name: "system that went silent", path: "/systems/dns02", title: "dns02 · upkeep",

@@ -46,8 +46,8 @@ token_file = "/etc/upkeep/token"
 #session_idle = "12h"            # a session that was not used for this long ends
 #session_max = "7d"              # and every session ends after this long
 #secure_cookies = true           # the session cookie only over https; false only for plain http on a LAN
-#trusted_proxies = ["127.0.0.1"] # proxies in front whose X-Forwarded-For names the visitor, for the
-#                                # activity log and the limit on failed sign-ins
+#trusted_proxies = ["127.0.0.1"] # proxies in front whose X-Forwarded-For names the visitor. Without this
+#                                # all count as the proxy, and anybody's five failed sign-ins keep all out
 
 # Actions from the dashboard: signed-in users can ask an agent to restart a unit or a container,
 # install updates or reboot, as far as that agent's own [actions] allows. Needs login = "users".

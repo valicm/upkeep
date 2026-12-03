@@ -1,8 +1,10 @@
 package report
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidate(t *testing.T) {
@@ -45,5 +47,27 @@ func TestValidate(t *testing.T) {
 				t.Errorf("Validate: %v, want an error about the %s", err, tc.wrong)
 			}
 		})
+	}
+}
+
+// A source that does not know when the machine started leaves the field out, as every agent
+// before 0.5.2 does.
+func TestBooted(t *testing.T) {
+	booted := time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		booted time.Time
+		want   string
+	}{
+		{time.Time{}, `{"name":"pi","kind":"linux","source":"agent"}`},
+		{booted, `{"name":"pi","kind":"linux","source":"agent","booted":"2026-09-17T10:00:00Z"}`},
+	} {
+		b, err := json.Marshal(System{Name: "pi", Kind: "linux", Source: "agent", Booted: tc.booted})
+		if err != nil || string(b) != tc.want {
+			t.Errorf("got  %s, %v\nwant %s", b, err, tc.want)
+		}
+		var back System
+		if err := json.Unmarshal(b, &back); err != nil || !back.Booted.Equal(tc.booted) {
+			t.Errorf("read back %s as %s, %v", b, back.Booted, err)
+		}
 	}
 }

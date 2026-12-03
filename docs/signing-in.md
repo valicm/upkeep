@@ -18,8 +18,14 @@ The flags go before the name. Without `-url`, the link uses `[mail] url`.
 
 The link sets the password (at least 12 characters), shows the TOTP secret as a QR code, asks
 for a first code and shows the recovery codes once. Passwords are hashed with Argon2id; a code
-works once. After five failed sign-ins for a name or from an address in 15 minutes, the next
-waits a minute, then twice as long each time, up to an hour. Sessions end after 12 hours
-unused and after 7 days at most. Every sign-in, failure and action is in `/activity`. Behind a
-reverse proxy, name it in `trusted_proxies` so that the log and the limit see the visitor's
-address, not the proxy's.
+works once. Sessions end after 12 hours unused, after 7 days at most, and after five wrong codes
+in a row for an update or a reboot. `/activity` shows the last 50 actions and the last 200
+sign-ins, failures and requests.
+
+After five failed sign-ins for a name or from an address, the next waits a minute, then twice as
+long each time, up to an hour. A right one from the same place, or a day without any, starts the
+count again. Failures elsewhere do not keep users out at an address they signed in from, or used
+a link at, in the last 30 days. An IPv6 address counts as its whole /64 network.
+
+Behind a reverse proxy, name it in `trusted_proxies`. Without that everybody counts as the
+proxy's one address, and five failed sign-ins by anybody keep everybody out.

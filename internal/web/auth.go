@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,12 +24,13 @@ const (
 	sessionCookie = "upkeep_session"
 	// maxFormBytes is far more than any form here sends.
 	maxFormBytes = 64 << 10
-	// failureWindow is how long failed sign-ins are counted, and failuresFree how many pass
-	// before a wait begins. The wait doubles from a minute with every failure after that, up
-	// to an hour.
-	failureWindow = 15 * time.Minute
-	failuresFree  = 5
-	maxWait       = time.Hour
+	// maxWrong is how many wrong tries in a row are put up with. After them the next sign-in
+	// waits a minute, and twice as long after every further one, up to maxWait. A session that
+	// was asked for a code again ends.
+	maxWrong = 5
+	maxWait  = time.Hour
+	// knownFor is how long a network counts as one that a user signs in from.
+	knownFor = 30 * 24 * time.Hour
 	// codeFresh is how long a TOTP code counts for a weighty action after it was entered.
 	codeFresh = 10 * time.Minute
 	// touchEvery keeps a session's last-seen time near enough without a write on every page.
@@ -78,7 +80,7 @@ func (d *dashboard) requireLogin(next http.Handler) http.Handler {
 				seeOther(w, rootFor(r)+"login")
 				return
 			}
-			d.message(w, r, http.StatusUnauthorized, "Signed out", "Your session has ended. Sign in again.")
+			d.signedOut(w, r)
 			return
 		}
 		if r.Method == http.MethodPost && !d.formFromHere(w, r, v) {
@@ -86,6 +88,13 @@ func (d *dashboard) requireLogin(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), viewerKey{}, v)))
 	})
+}
+
+// signedOut answers a form that has no session, or whose session ended with it.
+func (d *dashboard) signedOut(w http.ResponseWriter, r *http.Request) {
+	// Nobody is signed in any more: the page must not offer the user's "Sign out".
+	r = r.WithContext(context.WithValue(r.Context(), viewerKey{}, nil))
+	d.message(w, r, http.StatusUnauthorized, "Signed out", "Your session has ended. Sign in again.")
 }
 
 // session finds the signed-in user of a request, or nil.
@@ -139,10 +148,9 @@ func (d *dashboard) formFromHere(w http.ResponseWriter, r *http.Request, v *view
 }
 
 // crossOrigin is the standard library's check of where a form was posted from. It goes by
-// Sec-Fetch-Site, which browsers send for every request, and compares Origin with Host only when
-// that header is missing. Origin alone is not enough here: the dashboard's
-// "Referrer-Policy: no-referrer" makes browsers send "Origin: null" with every form, its own
-// too, and a proxy in front may pass on a Host other than the one in the address bar.
+// Sec-Fetch-Site, which browsers send over https and to this machine, and compares Origin with
+// Host when that header is missing, as it is over plain http on a LAN. Origin alone is not enough
+// here: a proxy in front may pass on a Host other than the one in the address bar.
 var crossOrigin = http.NewCrossOriginProtection()
 
 // sameOrigin reports whether a form was posted from this dashboard, as far as the browser says:
@@ -193,11 +201,16 @@ func (d *dashboard) audit(r *http.Request, user, event, detail string) {
 	if err := d.opts.Login.Accounts.Audit(ctx, e); err != nil {
 		slog.Error("web: write the activity log", "event", event, "err", err)
 	}
+	if event == store.EventSignIn || event == store.EventEnrolled {
+		d.homesLock.Lock()
+		d.homesRead = time.Time{}
+		d.homesLock.Unlock()
+	}
 }
 
 type loginPage struct {
 	page
-	User  string
+	Name  string // what was typed in; User is who is signed in
 	Error string
 }
 
@@ -211,24 +224,12 @@ func (d *dashboard) loginForm(w http.ResponseWriter, r *http.Request) {
 	d.render(w, r, http.StatusOK, "login", loginPage{page: p})
 }
 
-// wait says until when sign-ins under key are refused, or the zero time.
-func (d *dashboard) wait(ctx context.Context, key string, now time.Time) time.Time {
-	n, last, err := d.opts.Login.Accounts.Failures(ctx, key, now, failureWindow)
-	if err != nil {
-		slog.Error("web: read failed sign-ins", "err", err)
-		return time.Time{}
+// signInPause is how long sign-ins wait after the nth wrong one in a row.
+func signInPause(n int) time.Duration {
+	if n < maxWrong {
+		return 0
 	}
-	if n < failuresFree {
-		return time.Time{}
-	}
-	pause := maxWait
-	if shift := n - failuresFree; shift < 7 {
-		pause = min(time.Minute<<shift, maxWait)
-	}
-	if until := last.Add(pause); until.After(now) {
-		return until
-	}
-	return time.Time{}
+	return min(time.Minute<<min(n-maxWrong, 6), maxWait)
 }
 
 func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
@@ -249,49 +250,26 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 	now := d.opts.Now()
 	addr := d.clientAddress(r)
 	accounts := d.opts.Login.Accounts
-	ctx, cancel := context.WithTimeout(r.Context(), storeTimeout)
-	defer cancel()
 
 	p := d.page(r, now, "", "Sign in")
 	p.Live = false
 	again := func(status int, why string) {
-		d.render(w, r, status, "login", loginPage{page: p, User: name, Error: why})
+		d.render(w, r, status, "login", loginPage{page: p, Name: name, Error: why})
 	}
 	if len(name) > 100 {
 		name = name[:100]
 	}
-	userKey, addrKey := "user:"+strings.ToLower(name), "addr:"+addr
-	for _, key := range []string{userKey, addrKey} {
-		if until := d.wait(ctx, key, now); !until.IsZero() {
-			again(http.StatusTooManyRequests, "Too many failed attempts. Try again after "+until.In(now.Location()).Format("15:04")+".")
-			return
+	how, status, why := d.tryLogin(r.Context(), addr, name, password, code, now)
+	if status != http.StatusOK {
+		if status == http.StatusUnauthorized {
+			d.audit(r, name, "sign-in failed", "")
 		}
-	}
-
-	// Only so many password checks at once: each takes 64 MiB for a moment.
-	select {
-	case d.hashing <- struct{}{}:
-		defer func() { <-d.hashing }()
-	case <-ctx.Done():
-		again(http.StatusServiceUnavailable, "The server is busy. Try again.")
+		again(status, why)
 		return
 	}
 
-	how, ok := d.checkLogin(ctx, name, password, code, now)
-	if !ok {
-		for _, key := range []string{userKey, addrKey} {
-			if _, err := accounts.Failure(ctx, key, now, failureWindow); err != nil {
-				slog.Error("web: count a failed sign-in", "err", err)
-			}
-		}
-		d.audit(r, name, "sign-in failed", "")
-		// The same words whatever was wrong: nobody learns which names exist.
-		again(http.StatusUnauthorized, "The user, the password or the code is wrong.")
-		return
-	}
-	accounts.ClearFailures(ctx, userKey)
-	accounts.ClearFailures(ctx, addrKey)
-
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), storeTimeout)
+	defer cancel()
 	token := auth.NewToken()
 	s := store.Session{IDHash: auth.HashToken(token), User: name, CSRF: auth.NewToken(),
 		Created: now, LastSeen: now, CodeAt: now, Address: addr}
@@ -301,8 +279,9 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accounts.DeleteSessions(ctx, now.Add(-d.opts.Login.SessionIdle), now.Add(-d.opts.Login.SessionMax))
+	accounts.PruneTries(ctx, now)
 	accounts.PruneAudit(ctx, now.Add(-auditKept))
-	d.audit(r, name, "sign-in", how)
+	d.audit(r, name, store.EventSignIn, how)
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/", MaxAge: int(d.opts.Login.SessionMax.Seconds()),
 		HttpOnly: true, Secure: d.opts.Login.SecureCookies, SameSite: http.SameSiteStrictMode,
@@ -310,10 +289,102 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 	seeOther(w, rootFor(r))
 }
 
+// network is what counts as one place: an IPv4 address, or the /64 of an IPv6 address. Whoever has
+// one address there has them all, and many devices take a new one every day.
+func network(addr string) string {
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return addr
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is4() {
+		return a.String()
+	}
+	p, _ := a.Prefix(64)
+	return p.String()
+}
+
+// atHome reports whether user signed in from that network before. The activity log says so, and is
+// read again after every right sign-in. Not for every try: somebody who guesses makes it long.
+func (d *dashboard) atHome(ctx context.Context, user, from string, now time.Time) (bool, error) {
+	d.homesLock.Lock()
+	defer d.homesLock.Unlock()
+	if now.Sub(d.homesRead) > time.Hour {
+		homes, err := d.opts.Login.Accounts.SignedInFrom(ctx, now.Add(-knownFor))
+		if err != nil {
+			return false, err
+		}
+		d.homes, d.homesRead = homes, now
+	}
+	return slices.ContainsFunc(d.homes[user], func(addr string) bool { return network(addr) == from }), nil
+}
+
+// tryLogin waits for its turn, counts the try and checks it. It says how the code was given, or
+// with which status and words to refuse. It answers nobody itself: whoever reads slowly would
+// keep others from their turn.
+func (d *dashboard) tryLogin(ctx context.Context, addr, name, password, code string, now time.Time) (how string, status int, why string) {
+	wait, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+
+	// A try counts for its network and for its name. Where the user signed in before, the name
+	// has a count of its own, so that nobody elsewhere can keep them out. The network comes
+	// first in that key: no name typed in can be made to equal another one.
+	accounts := d.opts.Login.Accounts
+	from := network(addr)
+	addrKey, userKey := "addr:"+from, "user:"+strings.ToLower(name)
+	home, err := d.atHome(wait, name, from, now)
+	turns := d.hashing
+	if home {
+		userKey = addrKey + " " + userKey
+		turns = d.hashingAtHome
+	}
+
+	// Only so many password checks at once: each takes 64 MiB for a moment. Whoever is at home
+	// does not wait behind those who guess.
+	select {
+	case turns <- struct{}{}:
+		defer func() { <-turns }()
+	case <-wait.Done():
+		return "", http.StatusServiceUnavailable, "The server is busy. Try again."
+	}
+	// However long the turn took to come, and also when the browser goes away: a right password
+	// must not be counted as a wrong one.
+	ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+
+	var until time.Time
+	if err == nil {
+		_, until, err = accounts.Try(ctx, now, signInPause, addrKey, userKey)
+	}
+	if err != nil {
+		// What is not counted has no limit, so nobody signs in.
+		slog.Error("web: count a sign-in", "err", err)
+		return "", http.StatusInternalServerError, "You could not be signed in. The server's log says why."
+	}
+	if !until.IsZero() {
+		// Not a time of day: it would be the server's, and the reader may be elsewhere.
+		minutes := int((until.Sub(now) + time.Minute - 1) / time.Minute)
+		return "", http.StatusTooManyRequests, "Too many failed attempts. Try again in " + count(minutes, "minute", "minutes") + "."
+	}
+
+	how, ok := d.checkLogin(ctx, name, password, code, now)
+	if !ok {
+		// The same words whatever was wrong: nobody learns which names exist.
+		return "", http.StatusUnauthorized, "The user, the password or the code is wrong."
+	}
+	if err := accounts.ClearTries(ctx, addrKey, userKey); err != nil {
+		slog.Error("web: forget failed sign-ins", "err", err)
+	}
+	return how, http.StatusOK, ""
+}
+
 // checkLogin checks a name, a password and a code, and says how the code was given.
 func (d *dashboard) checkLogin(ctx context.Context, name, password, code string, now time.Time) (string, bool) {
 	accounts := d.opts.Login.Accounts
 	u, err := accounts.User(ctx, name)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		slog.Error("web: read a user", "err", err)
+	}
 	if err != nil || !u.Enrolled() {
 		auth.WasteTime(password)
 		return "", false
@@ -323,6 +394,9 @@ func (d *dashboard) checkLogin(ctx context.Context, name, password, code string,
 	}
 	if auth.LooksLikeRecoveryCode(code) {
 		used, err := accounts.UseRecoveryCode(ctx, name, auth.HashToken(auth.NormalizeRecoveryCode(code)), now)
+		if err != nil {
+			slog.Error("web: use a recovery code", "err", err)
+		}
 		if err != nil || !used {
 			return "", false
 		}
@@ -345,24 +419,57 @@ func (d *dashboard) acceptCode(ctx context.Context, u store.User, code string, n
 	return accepted
 }
 
+// codeAgain counts and checks the code that v is asked for again before a weighty action. n is how
+// many there were since the last right one; past maxWrong none is checked any more.
+func (d *dashboard) codeAgain(ctx context.Context, v *viewer, code string, now time.Time) (n int, ok bool, err error) {
+	// One at a time. The second of a double click finds its code used already: it must not count
+	// on top of the wrong ones that the first is about to clear.
+	d.codes.Lock()
+	defer d.codes.Unlock()
+	accounts := d.opts.Login.Accounts
+	u, err := accounts.User(ctx, v.Name)
+	if err != nil {
+		return 0, false, err
+	}
+	key := "code:" + v.session
+	n, _, err = accounts.Try(ctx, now, func(int) time.Duration { return 0 }, key)
+	if err != nil || n > maxWrong || !d.acceptCode(ctx, u, code, now) {
+		return n, false, err
+	}
+	if err := accounts.ClearTries(ctx, key); err != nil {
+		slog.Error("web: forget wrong codes", "err", err)
+	}
+	if err := accounts.SetSessionCode(ctx, v.session, now); err != nil {
+		slog.Error("web: store when a code was entered", "err", err)
+	}
+	return n, true, nil
+}
+
 func (d *dashboard) logout(w http.ResponseWriter, r *http.Request) {
-	v := viewerOf(r)
-	if v != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), storeTimeout)
-		defer cancel()
-		d.opts.Login.Accounts.DeleteSession(ctx, v.session)
+	if v := viewerOf(r); v != nil {
+		d.endSession(w, r, v)
 		d.audit(r, v.Name, "sign-out", "")
+	}
+	seeOther(w, rootFor(r)+"login")
+}
+
+// endSession forgets the session of v, in the store and in the browser.
+func (d *dashboard) endSession(w http.ResponseWriter, r *http.Request, v *viewer) {
+	// Closing the connection must not save a session that has to end.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), storeTimeout)
+	defer cancel()
+	if err := d.opts.Login.Accounts.DeleteSession(ctx, v.session); err != nil {
+		slog.Error("web: end a session", "err", err)
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, Secure: d.opts.Login.SecureCookies, SameSite: http.SameSiteStrictMode})
-	seeOther(w, rootFor(r)+"login")
 }
 
 type enrolPage struct {
 	page
-	User   string
+	Name   string // whose link it is; User is who is signed in
 	Secret string
-	URI    string
+	URI    template.URL
 	QR     template.HTML
 	Error  string
 	Codes  []string // after enrolling: the recovery codes, shown once
@@ -388,7 +495,7 @@ func (d *dashboard) enrolPageFor(r *http.Request, e store.Enrolment) enrolPage {
 	p := d.page(r, d.opts.Now(), "", "Set up your sign-in")
 	p.Live = false
 	uri := auth.TOTPURI(d.opts.Login.Issuer, e.User, e.TOTPSecret)
-	return enrolPage{page: p, User: e.User, Secret: e.TOTPSecret, URI: uri, QR: qrSVG(uri)}
+	return enrolPage{page: p, Name: e.User, Secret: e.TOTPSecret, URI: template.URL(uri), QR: qrSVG(uri)}
 }
 
 func (d *dashboard) enrolForm(w http.ResponseWriter, r *http.Request) {
@@ -457,10 +564,10 @@ func (d *dashboard) enrol(w http.ResponseWriter, r *http.Request) {
 		again("The sign-in could not be stored. The server's log says why.")
 		return
 	}
-	d.audit(r, e.User, "enrolled", "")
+	d.audit(r, e.User, store.EventEnrolled, "")
 	done := d.page(r, d.opts.Now(), "", "Your sign-in is ready")
 	done.Live = false
-	d.render(w, r, http.StatusOK, "enrolled", enrolPage{page: done, User: e.User, Codes: codes})
+	d.render(w, r, http.StatusOK, "enrolled", enrolPage{page: done, Name: e.User, Codes: codes})
 }
 
 func capitalize(s string) string {
